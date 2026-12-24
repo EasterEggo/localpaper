@@ -708,7 +708,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             id: `${active.freehandStroke.id}-s${idx}`,
             tool: 'marker',
             color: ts.color,
-            width: Math.max(10, Math.min(42, seg.height * 768 * 1.15)),
+            width: Math.max(10, Math.min(48, seg.height * (CANVAS_H / CANVAS_W) * 768 * 1.15)),
             opacity: ts.opacity,
             points: [
               { x: seg.x1, y: seg.y },

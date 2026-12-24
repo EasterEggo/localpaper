@@ -465,7 +465,7 @@ async function parseEpub(buffer: Buffer, filename: string): Promise<ParsedBookRe
     }
   }
   if (coverItem) {
-    const coverFile = zip.file(resolveHref(coverItem.href));
+    const coverFile = findZipFile(resolveHref(coverItem.href));
     if (coverFile) {
       coverImage = {
         data: await coverFile.async('nodebuffer'),
@@ -526,7 +526,7 @@ async function parseEpub(buffer: Buffer, filename: string): Promise<ParsedBookRe
       continue;
     }
 
-    // If a single spine file contains multiple top-level headings (h1/h2), split into chapters
+    // Split spine file when it contains multiple top-level headings (h1) or subchapters (h1 + h2s, or multiple h2s)
     const h1Indices = blocks
       .map((b, idx) => (b.type === 'heading' && b.level === 1 ? idx : -1))
       .filter((idx) => idx >= 0);
@@ -535,10 +535,10 @@ async function parseEpub(buffer: Buffer, filename: string): Promise<ParsedBookRe
       .filter((idx) => idx >= 0);
 
     const splitIndices =
-      h1Indices.length >= 2
-        ? h1Indices
-        : spineIds.length <= 2 && h2Indices.length >= 2
-          ? h2Indices
+      h2Indices.length >= 2 && (h1Indices.length <= 1 || spineIds.length <= 2)
+        ? h2Indices
+        : h1Indices.length >= 2
+          ? h1Indices
           : [];
 
     if (splitIndices.length >= 2) {

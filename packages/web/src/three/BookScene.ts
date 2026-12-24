@@ -347,9 +347,12 @@ export class BookScene {
           PAGE_W,
           PAGE_H
         );
-        const z = pt.z + 0.016;
+        // Keep the turning sheet strictly above the arched static left/right pages
+        // at both the start (p~0) and end (p~1) of the flip to prevent z-fighting/flashing.
+        const staticArch = Math.sin(u * Math.PI) * 0.055 + u * 0.01;
+        const z = u === 0 ? 0.012 : Math.max(pt.z, staticArch) + 0.016;
         frontPos.setXYZ(idx, pt.x, pt.y, z);
-        backPos.setXYZ(idx, pt.x, pt.y, z - 0.002);
+        backPos.setXYZ(idx, pt.x, pt.y, z - 0.001);
       }
     }
 

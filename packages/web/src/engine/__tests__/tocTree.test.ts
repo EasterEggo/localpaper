@@ -75,6 +75,23 @@ describe('buildTocTree (Hierarchical Subchapters)', () => {
     expect(tree[0].children[0].children[0].id).toBe('g1');
   });
 
+  it('infers nesting for flat tocLevel=0 EPUBs with numbered subchapters like 1.2', () => {
+    const chapters: Chapter[] = [
+      { id: 'c1', title: '1. Foundations', tocLevel: 0, blocks: [] },
+      { id: 'c1-1', title: '1.1 Paper', tocLevel: 0, blocks: [] },
+      { id: 'c1-2', title: '1.2 Ink', tocLevel: 0, blocks: [] },
+      { id: 'c1-2-1', title: '1.2.1 Gall', tocLevel: 0, blocks: [] },
+      { id: 'c2', title: '2. Binding', tocLevel: 0, blocks: [] },
+    ];
+    const tree = buildTocTree(chapters, []);
+    expect(tree).toHaveLength(2);
+    expect(tree[0].title).toBe('1. Foundations');
+    expect(tree[0].children).toHaveLength(2);
+    expect(tree[0].children[1].title).toBe('1.2 Ink');
+    expect(tree[0].children[1].children).toHaveLength(1);
+    expect(tree[0].children[1].children[0].title).toBe('1.2.1 Gall');
+  });
+
   it('findActiveTocPath identifies active node ID and full ancestor chain across edge pages', () => {
     const tree = [
       {

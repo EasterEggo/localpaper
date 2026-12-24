@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-24
+### Fixed
+- **Zero-flash page turns**: Raised turning-page mesh Z-floor (`deformTurningPage`) strictly above the arched static left/right page meshes so the old or incoming page never pokes through at the start (`p ≈ 0`) or end (`p ≈ 1`) of a page flip
+- **EPUB subchapter extraction & nested dropdowns**: Split multi-heading spine files (`h1` + `h2`) even in multi-chapter EPUBs, used case-insensitive ZIP lookup for covers, inferred nested levels for flat `tocLevel: 0` EPUBs with numbered subchapters (`1.2`, `1.2.1`), and fixed OCR marker highlight height scaling (`CANVAS_H / CANVAS_W`)
+
 ## [1.3.0] - 2026-12-24
 ### Added
 - Hierarchical TOC tree (`tocTree.ts`, nested PDF outlines) and collapsible `TocPopover` where subchapters are hidden by default in a dropdown menu until expanded

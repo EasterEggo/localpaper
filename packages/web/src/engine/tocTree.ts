@@ -8,19 +8,32 @@ export interface TocNode {
   children: TocNode[];
 }
 
-function getChapterLevel(chapter: Chapter): number {
-  if (chapter.tocLevel !== undefined) {
+function getChapterLevel(chapter: Chapter, hasExplicitHierarchy: boolean): number {
+  if (hasExplicitHierarchy && chapter.tocLevel !== undefined) {
     return chapter.tocLevel;
   }
+  const t = chapter.title.trim();
+  // Numbered subchapter like "1.2 Something" -> level 2, "1.2.3 Something" -> level 3
+  const numMatch = /^(\d+(?:\.\d+)+)\b/.exec(t);
+  if (numMatch) {
+    return Math.min(6, numMatch[1].split('.').length);
+  }
+  // Part / Book sits above Chapter
+  if (/^(part|parte|book|livro|libro)\b/i.test(t)) return 0;
+
+  if (chapter.tocLevel !== undefined && !hasExplicitHierarchy) {
+    // Flat tocLevel=0 alongside headings: prefer heading level when present
+    const firstHeading = chapter.blocks.find((b) => b.type === 'heading');
+    if (firstHeading && firstHeading.type === 'heading') {
+      return firstHeading.level;
+    }
+    return 1;
+  }
+
   const firstHeading = chapter.blocks.find((b) => b.type === 'heading');
   if (firstHeading && firstHeading.type === 'heading') {
     return firstHeading.level;
   }
-  const t = chapter.title.trim();
-  // Numbered subchapter like "1.2 Something" or "2.1.3"
-  if (/^\d+\.\d+/.test(t)) return 2;
-  // Part / Book sits above Chapter
-  if (/^(part|parte|book|livro|libro)\b/i.test(t)) return 0;
   return 1;
 }
 
@@ -31,6 +44,8 @@ function getChapterLevel(chapter: Chapter): number {
  */
 export function buildTocTree(chapters: Chapter[], pages: PaginatedPage[]): TocNode[] {
   if (chapters.length === 0) return [];
+
+  const hasExplicitHierarchy = chapters.some((c) => (c.tocLevel ?? 0) > 0);
 
   const flat = chapters.map((ch) => {
     const targetPage =
@@ -44,7 +59,7 @@ export function buildTocTree(chapters: Chapter[], pages: PaginatedPage[]): TocNo
         pageNumber: targetPage,
         children: [] as TocNode[],
       },
-      level: getChapterLevel(ch),
+      level: getChapterLevel(ch, hasExplicitHierarchy),
     };
   });
 

@@ -198,6 +198,52 @@ describe('Multi-format Book Parsers', () => {
     ]);
   });
 
+  it('extracts nested subchapters (h2 like 1.1, 1.2) inside multi-file EPUB chapters', async () => {
+    const zip = new JSZip();
+    zip.file(
+      'META-INF/container.xml',
+      `<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`
+    );
+    zip.file(
+      'content.opf',
+      `<?xml version="1.0" encoding="utf-8"?>
+       <package xmlns="http://www.idpf.org/2007/opf" version="2.0">
+         <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Multi Chapter</dc:title></metadata>
+         <manifest>
+           <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+           <item id="c2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+           <item id="c3" href="ch3.xhtml" media-type="application/xhtml+xml"/>
+         </manifest>
+         <spine>
+           <itemref idref="c1"/>
+           <itemref idref="c2"/>
+           <itemref idref="c3"/>
+         </spine>
+       </package>`
+    );
+    zip.file(
+      'ch1.xhtml',
+      `<html><body>
+        <h1>1. Foundations</h1><p>Overview text.</p>
+        <h2>1.1 Paper</h2><p>Cotton fibers.</p>
+        <h2>1.2 Ink</h2><p>Iron gall.</p>
+      </body></html>`
+    );
+    zip.file('ch2.xhtml', '<html><body><h1>2. Binding</h1><p>Thread and glue.</p></body></html>');
+    zip.file('ch3.xhtml', '<html><body><h1>3. Epilogue</h1><p>Final words.</p></body></html>');
+
+    const buf = Buffer.from(await zip.generateAsync({ type: 'nodebuffer' }));
+    const parsed = await parseBookBuffer(buf, 'multi-sub.epub');
+    expect(parsed.chapters.map((c) => c.title)).toEqual([
+      '1. Foundations',
+      '1.1 Paper',
+      '1.2 Ink',
+      '2. Binding',
+      '3. Epilogue',
+    ]);
+    expect(parsed.chapters[0].tocLevel).toBeLessThan(parsed.chapters[1].tocLevel!);
+  });
+
   it('parses FictionBook (.fb2) extracting metadata and sections', async () => {
     const fb2 = Buffer.from(
       `<?xml version="1.0" encoding="utf-8"?>
