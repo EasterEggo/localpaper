@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-24
+### Added
+- Hierarchical TOC tree (`tocTree.ts`, nested PDF outlines) and collapsible `TocPopover` where subchapters are hidden by default in a dropdown menu until expanded
+
+### Fixed
+- Eliminated page-flip flashing by awaiting `onTurnStart` before revealing the turning page mesh and flushing landing page textures synchronously (`flushSideTextureNow`) before `renderer.render()`
+
 ## [1.2.0] - 2026-12-24
 ### Added
 - **OCR / Text-Snapping Marker Highlighter** (`snapMarkerToTextLines`): drags with the Marker tool automatically snap to selectable/OCR text lines on both PDFs (`getTextContent`) and reflowable books, with multi-line support and freehand fallback on margins/images

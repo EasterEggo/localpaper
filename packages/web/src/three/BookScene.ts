@@ -18,7 +18,7 @@ export interface PagePointerHit {
 
 export interface BookSceneCallbacks {
   canTurn: (direction: 1 | -1) => boolean;
-  onTurnStart: (direction: 1 | -1) => void;
+  onTurnStart: (direction: 1 | -1) => Promise<void> | void;
   onTurnComplete: (direction: 1 | -1) => void;
   onPointerDown?: (hit: PagePointerHit) => void;
   onPointerMove?: (hit: PagePointerHit) => void;
@@ -79,6 +79,8 @@ export class BookScene {
     startTime: number;
     durationMs: number;
   } | null = null;
+  private isPreparingTurn = false;
+  private isDestroyed = false;
   private wheelAccumulator = 0;
   private lastTurnCompletedAt = 0;
 
@@ -424,20 +426,45 @@ export class BookScene {
     else this.dirtyRight = true;
   }
 
+  /** Immediate synchronous texture flush used during zero-flash turn hand-off */
+  public flushSideTextureNow(side: 'left' | 'right'): void {
+    if (side === 'left') {
+      this.leftTexture.needsUpdate = true;
+      this.dirtyLeft = false;
+    } else {
+      this.rightTexture.needsUpdate = true;
+      this.dirtyRight = false;
+    }
+  }
+
   public triggerAnimatedTurn(direction: 1 | -1): void {
-    if (this.activeTurn) return;
+    if (this.activeTurn || this.isPreparingTurn) return;
     if (!this.callbacks.canTurn(direction)) return;
 
-    this.callbacks.onTurnStart(direction);
-    this.activeTurn = {
-      direction,
-      startTime: performance.now(),
-      durationMs: computeTurnDurationMs(this.settings.paperWeight),
-    };
-    const startCurl = direction === 1 ? 0 : 1;
-    this.deformTurningPage(startCurl);
-    this.turnFrontMesh.visible = true;
-    this.turnBackMesh.visible = true;
+    this.isPreparingTurn = true;
+    Promise.resolve(this.callbacks.onTurnStart(direction))
+      .then(() => {
+        this.isPreparingTurn = false;
+        if (this.isDestroyed) return;
+        const startCurl = direction === 1 ? 0 : 1;
+        this.deformTurningPage(startCurl);
+        this.turnFrontTexture.needsUpdate = true;
+        this.turnBackTexture.needsUpdate = true;
+        this.leftTexture.needsUpdate = true;
+        this.rightTexture.needsUpdate = true;
+        this.dirtyLeft = false;
+        this.dirtyRight = false;
+        this.turnFrontMesh.visible = true;
+        this.turnBackMesh.visible = true;
+        this.activeTurn = {
+          direction,
+          startTime: performance.now(),
+          durationMs: computeTurnDurationMs(this.settings.paperWeight),
+        };
+      })
+      .catch(() => {
+        this.isPreparingTurn = false;
+      });
   }
 
   private getPointerHit(ev: PointerEvent): PagePointerHit | null {
@@ -464,7 +491,7 @@ export class BookScene {
     ev.preventDefault();
     const now = performance.now();
     // Ignore tiny momentum tail right after a turn completes
-    if (this.activeTurn || now - this.lastTurnCompletedAt < 110) {
+    if (this.activeTurn || this.isPreparingTurn || now - this.lastTurnCompletedAt < 110) {
       return;
     }
 
@@ -561,6 +588,7 @@ export class BookScene {
   };
 
   public destroy(): void {
+    this.isDestroyed = true;
     cancelAnimationFrame(this.animFrameId);
     const dom = this.renderer.domElement;
     dom.removeEventListener('wheel', this.handleWheel);

@@ -26,13 +26,14 @@ import {
   compositePageWithAnnotations,
   extractReflowableTextLines,
   renderBasePageToCanvas,
-  renderPageToCanvas,
 } from '../engine/paperRenderer.js';
 import { PdfPageProvider, type PdfOutlineItem } from '../engine/pdfRenderer.js';
+import { buildTocTree, countTocNodes, type TocNode } from '../engine/tocTree.js';
 import { AnnotationHistory } from '../engine/annotationStore.js';
 import { BookScene, type PagePointerHit } from '../three/BookScene.js';
 import { AnnotationToolbar, type ToolState } from './AnnotationToolbar.js';
 import { SettingsDrawer } from './SettingsDrawer.js';
+import { TocPopover } from './TocPopover.js';
 
 const CANVAS_W = 1024;
 const CANVAS_H = 1440;
@@ -237,19 +238,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     setTotalPages(Math.max(1, paginated.length));
   }, [chapters, book.layoutType, settings.fontSize, settings.fontFamily]);
 
-  // Unified TOC items for both reflowable books and PDFs
-  const tocItems = useMemo(() => {
+  // Unified hierarchical TOC tree for both reflowable books and PDFs
+  const tocNodes: TocNode[] = useMemo(() => {
     if (book.format === 'pdf') {
       return pdfOutline;
     }
-    return chapters.map((ch) => {
-      const targetPage =
-        pages.find((p) => p.chapterId === ch.id)?.pageNumber ??
-        pages.find((p) => p.chapterTitle === ch.title)?.pageNumber ??
-        1;
-      return { id: ch.id, title: ch.title, pageNumber: targetPage };
-    });
+    return buildTocTree(chapters, pages);
   }, [book.format, pdfOutline, chapters, pages]);
+
+  const totalTocCount = useMemo(() => countTocNodes(tocNodes), [tocNodes]);
 
   const loadFixedPage = useCallback(
     async (pageNum: number): Promise<HTMLCanvasElement | HTMLImageElement | null> => {
@@ -483,11 +480,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         if (direction === 1) {
           canvases.baseLeft.getContext('2d')?.drawImage(canvases.turnBaseBack, 0, 0);
           canvases.left.getContext('2d')?.drawImage(canvases.turnBack, 0, 0);
-          sceneRef.current?.markSideTextureDirty('left');
+          sceneRef.current?.flushSideTextureNow('left');
         } else {
           canvases.baseRight.getContext('2d')?.drawImage(canvases.turnBaseFront, 0, 0);
           canvases.right.getContext('2d')?.drawImage(canvases.turnFront, 0, 0);
-          sceneRef.current?.markSideTextureDirty('right');
+          sceneRef.current?.flushSideTextureNow('right');
         }
       }
 
@@ -627,9 +624,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
     const scene = new BookScene(mountRef.current, settingsRef.current, canvases, {
       canTurn,
-      onTurnStart: (dir) => {
-        prepareTurnRef.current(dir);
-      },
+      onTurnStart: (dir) => prepareTurnRef.current(dir),
       onTurnComplete: commitTurn,
       onPointerDown: handlePointerDown,
       onPointerMove: handlePointerMove,
@@ -746,14 +741,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           </div>
 
           <div className="lp-top-actions">
-            {tocItems.length > 0 && (
+            {tocNodes.length > 0 && (
               <button
                 className={`lp-glass-btn ${tocOpen ? 'active' : ''}`}
                 onClick={() => setTocOpen((v) => !v)}
                 title="Table of Contents"
               >
                 <BookOpen size={16} />
-                <span>Chapters ({tocItems.length})</span>
+                <span>Chapters ({totalTocCount})</span>
               </button>
             )}
             <button
@@ -779,32 +774,21 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         onClearPage={handleClearSpread}
       />
 
-      {/* Chapter TOC Popover (works for EPUB, TXT, MD, HTML, DOCX, FB2, and PDF!) */}
-      {tocOpen && tocItems.length > 0 && (
-        <div className="lp-toc-popover">
-          <h3>Chapters</h3>
-          <ul>
-            {tocItems.map((item) => (
-              <li key={item.id}>
-                <button
-                  onClick={() => {
-                    const odd =
-                      item.pageNumber % 2 === 0
-                        ? Math.max(1, item.pageNumber - 1)
-                        : Math.max(1, item.pageNumber);
-                    skipNextSpreadRenderRef.current = false;
-                    setLeftPage(odd);
-                    saveBookProgress(book.id, odd).catch(() => {});
-                    setTocOpen(false);
-                  }}
-                >
-                  <span>{item.title}</span>
-                  <span className="lp-toc-pg">{item.pageNumber}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
+      {/* Hierarchical Chapter TOC Popover (subchapters hidden in collapsible dropdowns) */}
+      {tocOpen && tocNodes.length > 0 && (
+        <TocPopover
+          nodes={tocNodes}
+          onNavigate={(pageNumber) => {
+            const odd =
+              pageNumber % 2 === 0
+                ? Math.max(1, pageNumber - 1)
+                : Math.max(1, pageNumber);
+            skipNextSpreadRenderRef.current = false;
+            setLeftPage(odd);
+            saveBookProgress(book.id, odd).catch(() => {});
+            setTocOpen(false);
+          }}
+        />
       )}
 
       {/* Auto-hiding Bottom Navigation Bar */}

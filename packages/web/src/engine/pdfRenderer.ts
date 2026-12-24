@@ -1,14 +1,11 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { TextLineBox } from '@localpaper/shared';
+import type { TocNode } from './tocTree.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
-export interface PdfOutlineItem {
-  id: string;
-  title: string;
-  pageNumber: number;
-}
+export type PdfOutlineItem = TocNode;
 
 interface CachedPdfPage {
   canvas: HTMLCanvasElement;
@@ -80,13 +77,14 @@ export class PdfPageProvider {
     return this.doc.numPages;
   }
 
-  async getOutline(): Promise<PdfOutlineItem[]> {
+  async getOutline(): Promise<TocNode[]> {
     if (!this.doc) return [];
     const outline = await this.doc.getOutline();
     if (!outline || outline.length === 0) return [];
 
-    const items: PdfOutlineItem[] = [];
-    const walk = async (nodes: typeof outline, depth: number) => {
+    let counter = 0;
+    const walk = async (nodes: typeof outline): Promise<TocNode[]> => {
+      const result: TocNode[] = [];
       for (const node of nodes) {
         let pageNumber = 1;
         try {
@@ -106,20 +104,20 @@ export class PdfPageProvider {
         } catch {
           // fallback to page 1
         }
-        const prefix = depth > 0 ? '↳ '.repeat(Math.min(depth, 2)) : '';
-        items.push({
-          id: `pdf-toc-${items.length + 1}`,
-          title: `${prefix}${node.title.trim() || `Section ${items.length + 1}`}`,
+        counter += 1;
+        const children =
+          node.items && node.items.length > 0 ? await walk(node.items) : [];
+        result.push({
+          id: `pdf-toc-${counter}`,
+          title: node.title.trim() || `Section ${counter}`,
           pageNumber,
+          children,
         });
-        if (node.items && node.items.length > 0) {
-          await walk(node.items, depth + 1);
-        }
       }
+      return result;
     };
 
-    await walk(outline, 0);
-    return items;
+    return walk(outline);
   }
 
   async renderPageWithText(
