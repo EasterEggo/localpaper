@@ -298,6 +298,42 @@ describe('Multi-format Book Parsers', () => {
     ]);
   });
 
+  it('never repeats a shared running-header/subtitle across chapters even when dc:title differs', async () => {
+    const zip = new JSZip();
+    zip.file(
+      'META-INF/container.xml',
+      `<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`
+    );
+    zip.file(
+      'content.opf',
+      `<?xml version="1.0" encoding="utf-8"?>
+       <package xmlns="http://www.idpf.org/2007/opf" version="2.0">
+         <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>O Conde de Monte Cristo (Edição Completa)</dc:title></metadata>
+         <manifest>
+           <item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>
+           <item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/>
+           <item id="c3" href="c3.xhtml" media-type="application/xhtml+xml"/>
+         </manifest>
+         <spine>
+           <itemref idref="c1"/>
+           <itemref idref="c2"/>
+           <itemref idref="c3"/>
+         </spine>
+       </package>`
+    );
+    zip.file('c1.xhtml', '<html><head><title>O Conde De Monte Cristo</title></head><body><p>Capítulo I</p><p>Texto 1</p></body></html>');
+    zip.file('c2.xhtml', '<html><head><title>O Conde De Monte Cristo</title></head><body><p>Capítulo II</p><p>Texto 2</p></body></html>');
+    zip.file('c3.xhtml', '<html><head><title>O Conde De Monte Cristo</title></head><body><p>Capítulo III</p><p>Texto 3</p></body></html>');
+
+    const buf = Buffer.from(await zip.generateAsync({ type: 'nodebuffer' }));
+    const parsed = await parseBookBuffer(buf, 'monte.epub');
+    expect(parsed.chapters.map((c) => c.title)).toEqual([
+      'Capítulo I',
+      'Capítulo II',
+      'Capítulo III',
+    ]);
+  });
+
   it('parses FictionBook (.fb2) extracting metadata and sections', async () => {
     const fb2 = Buffer.from(
       `<?xml version="1.0" encoding="utf-8"?>

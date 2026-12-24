@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-24
+### Fixed
+- **EPUB Repeated Running-Header / Book-Title Guard**: Added a post-parse deduplication pass in `parseEpub` (`packages/server/src/parsers/index.ts`) so any shared running-header or book-title string appearing across 3+ chapters (even when `<dc:title>` has a different subtitle) is automatically replaced with each chapter's actual heading, first short chapter line, or `Chapter N`
+
 ## [1.4.0] - 2026-12-24
 ### Added
 - **Magnifier Lens Tool**: Added a magnifying glass tool to the left toolbar (`AnnotationToolbar.tsx`) that follows the cursor over 3D book pages via Three.js raycasting, rendering a circular high-DPI zoomed lens directly from the `1024×1440` page canvases with adjustable Zoom (`1.4×–3.6×`) and Radius (`65–145px`) sliders and `Escape` to exit

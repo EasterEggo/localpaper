@@ -641,6 +641,31 @@ async function parseEpub(buffer: Buffer, filename: string): Promise<ParsedBookRe
     });
   }
 
+  // Guard against repeated running-header / book-title strings appearing on >= 3 chapters
+  const titleCounts = new Map<string, number>();
+  for (const ch of chapters) {
+    const key = ch.title.trim().toLowerCase();
+    titleCounts.set(key, (titleCounts.get(key) ?? 0) + 1);
+  }
+  chapters.forEach((ch, idx) => {
+    const key = ch.title.trim().toLowerCase();
+    if ((titleCounts.get(key) ?? 0) >= 3) {
+      const altHeading = ch.blocks.find(
+        (b) => b.type === 'heading' && b.text.trim().toLowerCase() !== key
+      );
+      const altPara = ch.blocks.find(
+        (b) =>
+          b.type === 'paragraph' &&
+          b.text.length <= 90 &&
+          b.text.trim().toLowerCase() !== key
+      );
+      ch.title =
+        (altHeading && 'text' in altHeading ? altHeading.text : undefined) ||
+        (altPara && 'text' in altPara ? altPara.text : undefined) ||
+        `Chapter ${idx + 1}`;
+    }
+  });
+
   return {
     title,
     author,
