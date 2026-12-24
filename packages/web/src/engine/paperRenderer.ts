@@ -70,10 +70,11 @@ function drawReflowableContent(
   height: number,
   settings: ReaderSettings,
   inkHex: string,
-  bookTitle?: string
+  bookTitle?: string,
+  opacityMultiplier = 1
 ) {
   const family = resolveCssFontFamily(settings.fontFamily);
-  const ageFade = 1 - (settings.paperAge / 100) * 0.22;
+  const ageFade = (1 - (settings.paperAge / 100) * 0.22) * opacityMultiplier;
   ctx.save();
   ctx.fillStyle = inkHex;
   ctx.globalAlpha = ageFade;
@@ -275,9 +276,11 @@ export function renderPageToCanvas(
         height,
         settings,
         inkHex,
-        options.bookTitle
+        options.bookTitle,
+        weightProps.showThroughOpacity
       );
     } else if (options.reverseFixedCanvas) {
+      ctx.globalAlpha = weightProps.showThroughOpacity;
       ctx.drawImage(options.reverseFixedCanvas, 0, 0, width, height);
     }
     ctx.restore();

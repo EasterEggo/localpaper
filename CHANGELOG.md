@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-24
+### Added
+- Production single-port self-hosting (`npm run build && npm start`)
+- Multi-stage `Dockerfile` (with optional Calibre build arg) and `docker-compose.yml`
+- Comprehensive `README.md` documenting self-hosting, Docker, supported formats, and TDD workflow
+
 ## [0.6.0] - 2026-12-24
 ### Added
 - Folio-inspired Three.js 3D wooden bookshelf (`BookshelfScene.ts`) with embossed book spines, page-count thickness, hover pull-out, and horizontal scroll panning

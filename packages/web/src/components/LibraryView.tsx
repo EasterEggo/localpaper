@@ -41,8 +41,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     );
   });
 
+  const hasBooks = books.length > 0;
+
   useEffect(() => {
-    if (disable3D || viewMode !== '3d' || !shelfRef.current) return;
+    if (disable3D || viewMode !== '3d' || !hasBooks || !shelfRef.current) return;
     const scene = new BookshelfScene(shelfRef.current, {
       onSelectBook,
       onHoverBook: setHoveredBook,
@@ -52,11 +54,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       scene.destroy();
       sceneRef.current = null;
     };
-  }, [disable3D, viewMode, onSelectBook]);
+  }, [disable3D, viewMode, hasBooks, onSelectBook]);
 
   useEffect(() => {
     sceneRef.current?.setBooks(filtered);
-  }, [filtered]);
+  }, [filtered, viewMode, hasBooks]);
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();

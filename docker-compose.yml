@@ -1,0 +1,19 @@
+services:
+  localpaper:
+    build:
+      context: .
+      args:
+        # Set to "true" to include Calibre (ebook-convert) for MOBI/AZW3/RTF/ODT
+        INSTALL_CALIBRE: "false"
+    container_name: localpaper
+    ports:
+      - "3000:3000"
+    environment:
+      - PORT=3000
+      - DATA_DIR=/data
+    volumes:
+      - localpaper_data:/data
+    restart: unless-stopped
+
+volumes:
+  localpaper_data:

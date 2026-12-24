@@ -97,7 +97,7 @@ export class BookScene {
       0.1,
       50
     );
-    this.camera.position.set(0, -1.05, 5.45);
+    this.camera.position.set(0, -0.95, 6.25);
     this.camera.lookAt(0, 0, 0);
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
