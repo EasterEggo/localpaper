@@ -5,6 +5,7 @@ import {
   ChevronRight,
   SlidersHorizontal,
   BookOpen,
+  Trash2,
 } from 'lucide-react';
 import {
   snapMarkerToTextLines,
@@ -44,6 +45,7 @@ interface ReaderViewProps {
   settings: ReaderSettings;
   onSettingsChange: (next: ReaderSettings) => void;
   onBack: () => void;
+  onDeleteBook?: (id: string) => void;
 }
 
 function makeOffscreenCanvas(): HTMLCanvasElement {
@@ -66,6 +68,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   settings,
   onSettingsChange,
   onBack,
+  onDeleteBook,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<BookScene | null>(null);
@@ -94,6 +97,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [tocOpen, setTocOpen] = useState(false);
   const [confirmClearSpread, setConfirmClearSpread] = useState(false);
+  const [confirmDeleteBook, setConfirmDeleteBook] = useState(false);
 
   const { isDark: isDarkPaper } = useMemo(() => resolvePaperColors(settings), [settings]);
 
@@ -878,7 +882,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        if (confirmClearSpread) {
+        if (confirmDeleteBook) {
+          setConfirmDeleteBook(false);
+        } else if (confirmClearSpread) {
           setConfirmClearSpread(false);
         } else if (toolStateRef.current.tool === 'magnifier') {
           setToolState((prev) => ({ ...prev, tool: 'read' }));
@@ -997,6 +1003,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               <SlidersHorizontal size={16} />
               <span>Paper &amp; Light</span>
             </button>
+            {onDeleteBook && (
+              <button
+                className="lp-glass-btn danger"
+                onClick={() => setConfirmDeleteBook(true)}
+                title="Delete book"
+                aria-label="Delete book"
+              >
+                <Trash2 size={16} />
+              </button>
+            )}
           </div>
         </header>
       </div>
@@ -1037,6 +1053,34 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             type="button"
             className="lp-confirm-btn"
             onClick={() => setConfirmClearSpread(false)}
+          >
+            Cancel
+          </button>
+        </div>
+      )}
+
+      {confirmDeleteBook && onDeleteBook && (
+        <div
+          className="lp-confirm-pill"
+          role="alertdialog"
+          aria-label="Confirm delete book"
+        >
+          <span>Delete “{book.title}” from your library?</span>
+          <button
+            type="button"
+            className="lp-confirm-btn danger"
+            aria-label={`Confirm delete ${book.title}`}
+            onClick={() => {
+              setConfirmDeleteBook(false);
+              onDeleteBook(book.id);
+            }}
+          >
+            Delete
+          </button>
+          <button
+            type="button"
+            className="lp-confirm-btn"
+            onClick={() => setConfirmDeleteBook(false)}
           >
             Cancel
           </button>

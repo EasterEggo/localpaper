@@ -267,4 +267,25 @@ describe('ReaderView', () => {
     expect(savePageAnnotationsMock).toHaveBeenCalledWith('book-1', 1, []);
     expect(savePageAnnotationsMock).toHaveBeenCalledWith('book-1', 2, []);
   });
+
+  it('allows deleting the open book from ReaderView after inline confirmation', async () => {
+    const onDeleteBook = vi.fn();
+    render(
+      <ReaderView
+        book={SAMPLE_BOOK}
+        settings={DEFAULT_READER_SETTINGS}
+        onSettingsChange={vi.fn()}
+        onBack={vi.fn()}
+        onDeleteBook={onDeleteBook}
+      />
+    );
+
+    const deleteBtn = await screen.findByLabelText('Delete book');
+    fireEvent.click(deleteBtn);
+    expect(screen.getByRole('alertdialog', { name: 'Confirm delete book' })).toBeInTheDocument();
+    expect(onDeleteBook).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByLabelText('Confirm delete Meditations'));
+    expect(onDeleteBook).toHaveBeenCalledWith('book-1');
+  });
 });

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.2] - 2026-12-24
+### Added
+- **Delete Book in Reader**: Added a `Delete book` (trash) button to the Reader top bar (`ReaderView.tsx` + `App.tsx`) with a 2-step inline confirmation dialog that deletes the book and returns to the library
+
 ## [1.4.1] - 2026-12-24
 ### Fixed
 - **EPUB Repeated Running-Header / Book-Title Guard**: Added a post-parse deduplication pass in `parseEpub` (`packages/server/src/parsers/index.ts`) so any shared running-header or book-title string appearing across 3+ chapters (even when `<dc:title>` has a different subtitle) is automatically replaced with each chapter's actual heading, first short chapter line, or `Chapter N`

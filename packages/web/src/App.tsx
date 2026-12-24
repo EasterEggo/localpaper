@@ -174,6 +174,7 @@ export const App: React.FC = () => {
         settings={settings}
         onSettingsChange={handleSettingsChange}
         onBack={handleBack}
+        onDeleteBook={handleDeleteBook}
       />
     );
   }
