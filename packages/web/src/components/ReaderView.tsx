@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import {
   ArrowLeft,
   ChevronLeft,
@@ -6,11 +6,13 @@ import {
   SlidersHorizontal,
   BookOpen,
 } from 'lucide-react';
-import type {
-  AnnotationStroke,
-  BookMetadata,
-  Chapter,
-  ReaderSettings,
+import {
+  snapMarkerToTextLines,
+  type AnnotationStroke,
+  type BookMetadata,
+  type Chapter,
+  type ReaderSettings,
+  type TextLineBox,
 } from '@localpaper/shared';
 import {
   fetchBookAnnotations,
@@ -22,17 +24,18 @@ import {
 import { paginateChapters, type PaginatedPage } from '../engine/paginator.js';
 import {
   compositePageWithAnnotations,
+  extractReflowableTextLines,
   renderBasePageToCanvas,
   renderPageToCanvas,
 } from '../engine/paperRenderer.js';
-import { PdfPageProvider } from '../engine/pdfRenderer.js';
+import { PdfPageProvider, type PdfOutlineItem } from '../engine/pdfRenderer.js';
 import { AnnotationHistory } from '../engine/annotationStore.js';
 import { BookScene, type PagePointerHit } from '../three/BookScene.js';
 import { AnnotationToolbar, type ToolState } from './AnnotationToolbar.js';
 import { SettingsDrawer } from './SettingsDrawer.js';
 
-const CANVAS_W = 768;
-const CANVAS_H = 1080;
+const CANVAS_W = 1024;
+const CANVAS_H = 1440;
 
 interface ReaderViewProps {
   book: BookMetadata;
@@ -66,9 +69,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     baseRight: HTMLCanvasElement;
     turnFront: HTMLCanvasElement;
     turnBack: HTMLCanvasElement;
+    turnBaseBack: HTMLCanvasElement;
+    turnBaseFront: HTMLCanvasElement;
   } | null>(null);
 
   const [chapters, setChapters] = useState<Chapter[]>([]);
+  const [pdfOutline, setPdfOutline] = useState<PdfOutlineItem[]>([]);
   const [pages, setPages] = useState<PaginatedPage[]>([]);
   const [totalPages, setTotalPages] = useState<number>(Math.max(2, book.pageCount));
   const [leftPage, setLeftPage] = useState<number>(
@@ -99,12 +105,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const pagesRef = useRef(pages);
   pagesRef.current = pages;
 
+  // Prevents redundant full spread re-render right after a zero-stutter turn hand-off
+  const skipNextSpreadRenderRef = useRef(false);
+
   // Per-page annotation history
   const historiesRef = useRef<Map<number, AnnotationHistory>>(new Map());
-  const activeStrokeRef = useRef<{
+  const activeDragRef = useRef<{
     side: 'left' | 'right';
     pageNum: number;
-    stroke: AnnotationStroke;
+    startHit: PagePointerHit;
+    freehandStroke: AnnotationStroke;
+    snappedStrokes: AnnotationStroke[];
   } | null>(null);
   const [, setHistoryTick] = useState(0);
 
@@ -120,13 +131,32 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const getStrokesWithActive = useCallback(
     (pageNum: number): AnnotationStroke[] => {
       const saved = getHistory(pageNum).current;
-      const active = activeStrokeRef.current;
+      const active = activeDragRef.current;
       if (active && active.pageNum === pageNum) {
-        return [...saved, active.stroke];
+        if (active.snappedStrokes.length > 0) {
+          return [...saved, ...active.snappedStrokes];
+        }
+        return [...saved, active.freehandStroke];
       }
       return saved;
     },
     [getHistory]
+  );
+
+  const getPageTextLines = useCallback(
+    (pageNum: number): TextLineBox[] => {
+      if (book.format === 'pdf' && pdfRef.current) {
+        return pdfRef.current.getCachedTextLines(pageNum);
+      }
+      if (book.layoutType === 'reflowable') {
+        const pg = pageNum >= 1 && pageNum <= pagesRef.current.length
+          ? pagesRef.current[pageNum - 1]
+          : undefined;
+        return extractReflowableTextLines(pg, CANVAS_W, CANVAS_H);
+      }
+      return [];
+    },
+    [book.format, book.layoutType]
   );
 
   const persistPage = useCallback(
@@ -137,10 +167,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     [book.id, getHistory]
   );
 
-  // Load book content & annotations
+  // Load book content, PDF outlines, & annotations
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setPdfOutline([]);
+    setChapters([]);
 
     async function load() {
       const allAnnot = await fetchBookAnnotations(book.id).catch(() => ({}));
@@ -154,8 +186,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         const provider = new PdfPageProvider();
         pdfRef.current = provider;
         const count = await provider.load(`/api/books/${book.id}/content`);
+        const outline = await provider.getOutline().catch(() => []);
         if (!cancelled) {
           setTotalPages(Math.max(1, count));
+          setPdfOutline(outline);
           setLoading(false);
         }
       } else if (book.format === 'cbz') {
@@ -203,6 +237,20 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     setTotalPages(Math.max(1, paginated.length));
   }, [chapters, book.layoutType, settings.fontSize, settings.fontFamily]);
 
+  // Unified TOC items for both reflowable books and PDFs
+  const tocItems = useMemo(() => {
+    if (book.format === 'pdf') {
+      return pdfOutline;
+    }
+    return chapters.map((ch) => {
+      const targetPage =
+        pages.find((p) => p.chapterId === ch.id)?.pageNumber ??
+        pages.find((p) => p.chapterTitle === ch.title)?.pageNumber ??
+        1;
+      return { id: ch.id, title: ch.title, pageNumber: targetPage };
+    });
+  }, [book.format, pdfOutline, chapters, pages]);
+
   const loadFixedPage = useCallback(
     async (pageNum: number): Promise<HTMLCanvasElement | HTMLImageElement | null> => {
       if (pageNum < 1 || pageNum > totalPagesRef.current) return null;
@@ -228,7 +276,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     [book.format, book.id]
   );
 
-  /** Fast annotation-only re-composite onto a single side (<0.5ms, zero grain/text redraw) */
+  /** Fast annotation-only re-composite onto a single side (<0.5ms) */
   const recompositeSide = useCallback(
     (side: 'left' | 'right') => {
       const canvases = canvasesRef.current;
@@ -242,7 +290,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     [getStrokesWithActive]
   );
 
-  /** Full render of baseLeft & baseRight + annotations (runs on page turn or settings change) */
+  /** Full render of baseLeft & baseRight + annotations */
   const renderSpread = useCallback(async () => {
     const canvases = canvasesRef.current;
     if (!canvases) return;
@@ -293,11 +341,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
     sceneRef.current?.setBookMeta(book.coverColor, tot, lp);
     sceneRef.current?.markTexturesDirty();
-  }, [book.coverColor, book.layoutType, book.title, getStrokesWithActive, loadFixedPage]);
+
+    // Warm up next PDF spread in background so next page turn is instant
+    if (book.format === 'pdf') {
+      loadFixedPage(lp + 2).catch(() => {});
+      loadFixedPage(lp + 3).catch(() => {});
+    }
+  }, [book.coverColor, book.format, book.layoutType, book.title, getStrokesWithActive, loadFixedPage]);
 
   /**
-   * Prepares the turning sheet AND reveals the incoming underneath page immediately
-   * so the 3D curl animation transitions seamlessly with zero flicker or lag.
+   * Prepares turning sheet + reveals incoming underneath page immediately.
+   * Also stores base canvas for zero-stutter hand-off when the turn finishes!
    */
   const prepareTurnBuffers = useCallback(
     async (direction: 1 | -1) => {
@@ -312,8 +366,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       const reflow = (p: number) => (p >= 1 && p <= allPages.length ? allPages[p - 1] : undefined);
 
       if (direction === 1) {
-        // Turning forward: front = current right (rp), back = next left (lp+2),
-        // and static right underneath immediately reveals next right (lp+3)
         const nextLp = lp + 2;
         const nextRp = lp + 3;
 
@@ -322,10 +374,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             ? await Promise.all([loadFixedPage(nextLp), loadFixedPage(nextRp)])
             : [null, null];
 
-        // Copy current right canvas directly onto turnFront (instant!)
+        // Current right page becomes turning front
         canvases.turnFront.getContext('2d')?.drawImage(canvases.right, 0, 0);
 
-        renderPageToCanvas(canvases.turnBack, {
+        // Render next left base + composited onto turnBack
+        renderBasePageToCanvas(canvases.turnBaseBack, {
           side: 'left',
           pageNumber: nextLp,
           totalPages: tot,
@@ -333,11 +386,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           reflowablePage: reflow(nextLp),
           reverseReflowablePage: reflow(rp),
           fixedContentCanvas: fixedNextLeft,
-          strokes: getStrokesWithActive(nextLp),
           bookTitle: book.title,
         });
+        compositePageWithAnnotations(
+          canvases.turnBack,
+          canvases.turnBaseBack,
+          getStrokesWithActive(nextLp)
+        );
 
-        // Reveal upcoming right page underneath the lifting sheet
+        // Reveal upcoming right page underneath
         renderBasePageToCanvas(canvases.baseRight, {
           side: 'right',
           pageNumber: nextRp,
@@ -354,8 +411,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           getStrokesWithActive(nextRp)
         );
       } else {
-        // Turning backward: back = current left (lp), front = prev right (lp-1),
-        // and static left underneath immediately reveals prev left (lp-2)
         const prevLp = Math.max(1, lp - 2);
         const prevRp = lp - 1;
 
@@ -364,10 +419,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             ? await Promise.all([loadFixedPage(prevLp), loadFixedPage(prevRp)])
             : [null, null];
 
-        // Copy current left canvas directly onto turnBack (instant!)
+        // Current left page becomes turning back
         canvases.turnBack.getContext('2d')?.drawImage(canvases.left, 0, 0);
 
-        renderPageToCanvas(canvases.turnFront, {
+        // Render prev right base + composited onto turnFront
+        renderBasePageToCanvas(canvases.turnBaseFront, {
           side: 'right',
           pageNumber: prevRp,
           totalPages: tot,
@@ -375,11 +431,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           reflowablePage: reflow(prevRp),
           reverseReflowablePage: reflow(lp),
           fixedContentCanvas: fixedPrevRight,
-          strokes: getStrokesWithActive(prevRp),
           bookTitle: book.title,
         });
+        compositePageWithAnnotations(
+          canvases.turnFront,
+          canvases.turnBaseFront,
+          getStrokesWithActive(prevRp)
+        );
 
-        // Reveal previous left page underneath the lifting sheet
+        // Reveal previous left page underneath
         renderBasePageToCanvas(canvases.baseLeft, {
           side: 'left',
           pageNumber: prevLp,
@@ -412,8 +472,26 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     return leftPageRef.current > 1;
   }, []);
 
+  /**
+   * Zero-stutter hand-off: copies the already-rendered turning face onto the landing static page
+   * in <0.2ms without re-rendering either page!
+   */
   const commitTurn = useCallback(
     (direction: 1 | -1) => {
+      const canvases = canvasesRef.current;
+      if (canvases) {
+        if (direction === 1) {
+          canvases.baseLeft.getContext('2d')?.drawImage(canvases.turnBaseBack, 0, 0);
+          canvases.left.getContext('2d')?.drawImage(canvases.turnBack, 0, 0);
+          sceneRef.current?.markSideTextureDirty('left');
+        } else {
+          canvases.baseRight.getContext('2d')?.drawImage(canvases.turnBaseFront, 0, 0);
+          canvases.right.getContext('2d')?.drawImage(canvases.turnFront, 0, 0);
+          sceneRef.current?.markSideTextureDirty('right');
+        }
+      }
+
+      skipNextSpreadRenderRef.current = true;
       setLeftPage((prev) => {
         const maxOdd =
           totalPagesRef.current % 2 === 0
@@ -421,12 +499,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             : Math.max(1, totalPagesRef.current);
         const next = Math.min(maxOdd, Math.max(1, prev + direction * 2));
         if (next !== prev) {
+          sceneRef.current?.setBookMeta(book.coverColor, totalPagesRef.current, next);
           saveBookProgress(book.id, next).catch(() => {});
+          // Warm up next PDF spread in background
+          if (book.format === 'pdf') {
+            loadFixedPage(next + 2).catch(() => {});
+            loadFixedPage(next + 3).catch(() => {});
+          }
         }
         return next;
       });
     },
-    [book.id]
+    [book.coverColor, book.format, book.id, loadFixedPage]
   );
 
   // Mount Three.js BookScene
@@ -439,6 +523,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       baseRight: makeOffscreenCanvas(),
       turnFront: makeOffscreenCanvas(),
       turnBack: makeOffscreenCanvas(),
+      turnBaseBack: makeOffscreenCanvas(),
+      turnBaseFront: makeOffscreenCanvas(),
     };
     canvasesRef.current = canvases;
 
@@ -458,10 +544,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       }
 
       if (ts.tool === 'pencil' || ts.tool === 'marker' || ts.tool === 'pen') {
-        activeStrokeRef.current = {
+        activeDragRef.current = {
           side: hit.side,
           pageNum,
-          stroke: {
+          startHit: hit,
+          freehandStroke: {
             id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
             tool: ts.tool,
             color: ts.color,
@@ -469,6 +556,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             opacity: ts.opacity,
             points: [{ x: hit.x, y: hit.y }],
           },
+          snappedStrokes: [],
         };
         recompositeSide(hit.side);
       }
@@ -488,9 +576,32 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         return;
       }
 
-      const active = activeStrokeRef.current;
+      const active = activeDragRef.current;
       if (!active || active.side !== hit.side) return;
-      const pts = active.stroke.points;
+
+      // OCR / Text-snapping Marker highlighter
+      if (ts.tool === 'marker') {
+        const textLines = getPageTextLines(active.pageNum);
+        const snapped = snapMarkerToTextLines(active.startHit, hit, textLines);
+        if (snapped.length > 0) {
+          active.snappedStrokes = snapped.map((seg, idx) => ({
+            id: `${active.freehandStroke.id}-s${idx}`,
+            tool: 'marker',
+            color: ts.color,
+            width: Math.max(10, Math.min(42, seg.height * 768 * 1.15)),
+            opacity: ts.opacity,
+            points: [
+              { x: seg.x1, y: seg.y },
+              { x: seg.x2, y: seg.y },
+            ],
+          }));
+          recompositeSide(hit.side);
+          return;
+        }
+        active.snappedStrokes = [];
+      }
+
+      const pts = active.freehandStroke.points;
       const last = pts[pts.length - 1];
       if (Math.hypot(hit.x - last.x, hit.y - last.y) > 0.0025) {
         pts.push({ x: hit.x, y: hit.y });
@@ -499,10 +610,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     };
 
     const handlePointerUp = () => {
-      const active = activeStrokeRef.current;
+      const active = activeDragRef.current;
       if (!active) return;
-      activeStrokeRef.current = null;
-      getHistory(active.pageNum).addStroke(active.stroke);
+      activeDragRef.current = null;
+
+      const history = getHistory(active.pageNum);
+      if (active.snappedStrokes.length > 0) {
+        history.push([...history.current, ...active.snappedStrokes]);
+      } else {
+        history.addStroke(active.freehandStroke);
+      }
       setHistoryTick((t) => t + 1);
       persistPage(active.pageNum);
       recompositeSide(active.side);
@@ -524,13 +641,22 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       scene.destroy();
       sceneRef.current = null;
     };
-  }, [canTurn, commitTurn, getHistory, persistPage, recompositeSide]);
+  }, [canTurn, commitTurn, getHistory, getPageTextLines, persistPage, recompositeSide]);
 
-  // Sync settings to Three.js & re-render spread
+  // Sync settings to Three.js & re-render spread when needed
   useEffect(() => {
     sceneRef.current?.applySettings(settings);
+    if (skipNextSpreadRenderRef.current) {
+      skipNextSpreadRenderRef.current = false;
+      return;
+    }
     renderSpread();
   }, [settings, leftPage, pages, loading, renderSpread]);
+
+  // Force full render when settings or pages change even if a turn just happened
+  useEffect(() => {
+    skipNextSpreadRenderRef.current = false;
+  }, [settings, pages, loading]);
 
   // Sync annotation mode
   useEffect(() => {
@@ -606,7 +732,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     <div className="lp-reader-shell">
       <div className="lp-canvas-stage" ref={mountRef} />
 
-      {/* Auto-hiding Top HUD (always visible when TOC/Settings open or hovered) */}
+      {/* Auto-hiding Top HUD */}
       <div className={`lp-top-hover-zone ${tocOpen || settingsOpen ? 'pinned' : ''}`}>
         <header className="lp-reader-top">
           <button className="lp-glass-btn" onClick={onBack}>
@@ -620,14 +746,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           </div>
 
           <div className="lp-top-actions">
-            {book.layoutType === 'reflowable' && (
+            {tocItems.length > 0 && (
               <button
                 className={`lp-glass-btn ${tocOpen ? 'active' : ''}`}
                 onClick={() => setTocOpen((v) => !v)}
                 title="Table of Contents"
               >
                 <BookOpen size={16} />
-                <span>Chapters ({chapters.length})</span>
+                <span>Chapters ({tocItems.length})</span>
               </button>
             )}
             <button
@@ -642,7 +768,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         </header>
       </div>
 
-      {/* Left-Side Vertical Annotation Rail (keeps top & bottom unobstructed) */}
+      {/* Left-Side Vertical Annotation Rail */}
       <AnnotationToolbar
         state={toolState}
         canUndo={canUndo}
@@ -653,36 +779,35 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         onClearPage={handleClearSpread}
       />
 
-      {/* Chapter TOC Popover */}
-      {tocOpen && book.layoutType === 'reflowable' && (
+      {/* Chapter TOC Popover (works for EPUB, TXT, MD, HTML, DOCX, FB2, and PDF!) */}
+      {tocOpen && tocItems.length > 0 && (
         <div className="lp-toc-popover">
           <h3>Chapters</h3>
           <ul>
-            {chapters.map((ch) => {
-              const targetPage =
-                pages.find((p) => p.chapterId === ch.id)?.pageNumber ??
-                pages.find((p) => p.chapterTitle === ch.title)?.pageNumber ??
-                1;
-              return (
-                <li key={ch.id}>
-                  <button
-                    onClick={() => {
-                      const odd = targetPage % 2 === 0 ? Math.max(1, targetPage - 1) : targetPage;
-                      setLeftPage(odd);
-                      setTocOpen(false);
-                    }}
-                  >
-                    <span>{ch.title}</span>
-                    <span className="lp-toc-pg">{targetPage}</span>
-                  </button>
-                </li>
-              );
-            })}
+            {tocItems.map((item) => (
+              <li key={item.id}>
+                <button
+                  onClick={() => {
+                    const odd =
+                      item.pageNumber % 2 === 0
+                        ? Math.max(1, item.pageNumber - 1)
+                        : Math.max(1, item.pageNumber);
+                    skipNextSpreadRenderRef.current = false;
+                    setLeftPage(odd);
+                    saveBookProgress(book.id, odd).catch(() => {});
+                    setTocOpen(false);
+                  }}
+                >
+                  <span>{item.title}</span>
+                  <span className="lp-toc-pg">{item.pageNumber}</span>
+                </button>
+              </li>
+            ))}
           </ul>
         </div>
       )}
 
-      {/* Auto-hiding Bottom Navigation Bar (reveals on hover) */}
+      {/* Auto-hiding Bottom Navigation Bar */}
       <div className="lp-bottom-hover-zone">
         <div className="lp-bottom-peek-pill" aria-hidden="true">
           {leftPage}–{Math.min(totalPages, leftPage + 1)} / {totalPages}
@@ -705,7 +830,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             max={Math.max(1, totalPages)}
             step={2}
             value={leftPage}
-            onChange={(e) => setLeftPage(Number(e.target.value))}
+            onChange={(e) => {
+              skipNextSpreadRenderRef.current = false;
+              setLeftPage(Number(e.target.value));
+            }}
           />
 
           <span className="lp-page-readout">

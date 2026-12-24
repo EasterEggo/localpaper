@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-24
+### Added
+- **OCR / Text-Snapping Marker Highlighter** (`snapMarkerToTextLines`): drags with the Marker tool automatically snap to selectable/OCR text lines on both PDFs (`getTextContent`) and reflowable books, with multi-line support and freehand fallback on margins/images
+- **PDF Outlines / Bookmarks** (`PdfPageProvider.getOutline`): PDFs now display their embedded Table of Contents in the unified Chapters drawer
+- **High-DPI PDF Auto-Crop** (`1024×1440`): automatically trims excessive empty PDF whitespace margins and scales content up 25–45% for comfortable reading
+- Multilingual TXT chapter detection (`Chapter`, `Capítulo`, `Chapitre`, `Kapitel`, Roman numerals) and case-insensitive EPUB ZIP + namespace-safe `toc.ncx` lookups
+
+### Fixed
+- Page-turn stutter eliminated via cached procedural paper backgrounds (`paperBgCache`) and zero-re-render turn hand-off on animation completion
+
 ## [1.1.0] - 2026-12-24
 ### Added
 - EPUB2 `toc.ncx` and EPUB3 `nav` chapter title extraction, namespace-agnostic OPF parsing, and single-file multi-heading chapter splitting

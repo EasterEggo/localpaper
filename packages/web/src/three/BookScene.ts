@@ -293,14 +293,14 @@ export class BookScene {
     const tanHalfV = Math.tan(vFovRad / 2);
     const tanHalfH = tanHalfV * aspect;
 
-    // Fit both width and height with ~7% breathing room
-    const distForHeight = (bookH / 2) / tanHalfV * 1.09;
-    const distForWidth = (bookW / 2) / tanHalfH * 1.12;
+    // Fit both width and height tightly so the 3D book is large and comfortable to read
+    const distForHeight = ((bookH / 2) / tanHalfV) * 1.03;
+    const distForWidth = ((bookW / 2) / tanHalfH) * 1.06;
     const dist = Math.max(distForHeight, distForWidth);
 
     // Slight downward tilt for tactile 3D perspective without shrinking the book
-    this.camera.position.set(0, -dist * 0.09, dist);
-    this.camera.lookAt(0, 0.02, 0);
+    this.camera.position.set(0, -dist * 0.06, dist);
+    this.camera.lookAt(0, 0.01, 0);
   }
 
   private makeTexture(canvas: HTMLCanvasElement): THREE.CanvasTexture {

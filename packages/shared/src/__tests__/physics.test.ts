@@ -6,6 +6,8 @@ import {
   computeTurnDurationMs,
   evaluateWheelTurnIntent,
   hitTestStroke,
+  snapMarkerToTextLines,
+  type TextLineBox,
 } from '../physics.js';
 import type { AnnotationStroke } from '../schemas.js';
 
@@ -166,5 +168,40 @@ describe('Annotation Stroke Hit-Testing (hitTestStroke)', () => {
     };
     expect(hitTestStroke(dot, { x: 0.51, y: 0.5 }, 0.02)).toBe(true);
     expect(hitTestStroke(dot, { x: 0.8, y: 0.8 }, 0.02)).toBe(false);
+  });
+});
+
+describe('OCR / Text-Snapping Marker Highlighter (snapMarkerToTextLines)', () => {
+  const lines: TextLineBox[] = [
+    { x: 0.1, y: 0.2, width: 0.75, height: 0.028, text: 'First line of OCR text' },
+    { x: 0.1, y: 0.24, width: 0.8, height: 0.028, text: 'Second line of OCR text' },
+    { x: 0.1, y: 0.28, width: 0.65, height: 0.028, text: 'Third line ending here' },
+  ];
+
+  it('snaps a single-line drag cleanly to that text line vertical center and clamped X range', () => {
+    const segs = snapMarkerToTextLines({ x: 0.2, y: 0.21 }, { x: 0.6, y: 0.215 }, lines);
+    expect(segs).toHaveLength(1);
+    expect(segs[0].x1).toBeCloseTo(0.2, 3);
+    expect(segs[0].x2).toBeCloseTo(0.6, 3);
+    expect(segs[0].y).toBeCloseTo(0.214, 3);
+  });
+
+  it('snaps a multi-line drag across 3 lines like a real text highlighter', () => {
+    const segs = snapMarkerToTextLines({ x: 0.3, y: 0.21 }, { x: 0.5, y: 0.29 }, lines);
+    expect(segs).toHaveLength(3);
+    // Line 1: 0.3 -> end of line 1 (0.85)
+    expect(segs[0].x1).toBeCloseTo(0.3, 3);
+    expect(segs[0].x2).toBeCloseTo(0.85, 3);
+    // Line 2: full line (0.1 -> 0.9)
+    expect(segs[1].x1).toBeCloseTo(0.1, 3);
+    expect(segs[1].x2).toBeCloseTo(0.9, 3);
+    // Line 3: start of line 3 (0.1) -> 0.5
+    expect(segs[2].x1).toBeCloseTo(0.1, 3);
+    expect(segs[2].x2).toBeCloseTo(0.5, 3);
+  });
+
+  it('returns empty array when dragging over blank margin so caller can fall back to freehand', () => {
+    const segs = snapMarkerToTextLines({ x: 0.1, y: 0.8 }, { x: 0.5, y: 0.82 }, lines);
+    expect(segs).toHaveLength(0);
   });
 });

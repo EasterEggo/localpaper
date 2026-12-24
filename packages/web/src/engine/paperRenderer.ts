@@ -3,6 +3,7 @@ import {
   computeWeightProperties,
   type AnnotationStroke,
   type ReaderSettings,
+  type TextLineBox,
 } from '@localpaper/shared';
 import { resolveCssFontFamily, type PaginatedPage } from './paginator.js';
 
@@ -197,27 +198,60 @@ export function drawAnnotationStrokes(
   }
 }
 
-export function renderBasePageToCanvas(
-  canvas: HTMLCanvasElement,
-  options: Omit<RenderPageOptions, 'strokes'>
-): void {
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  const { width, height } = canvas;
-  const { settings, side, pageNumber } = options;
-  const { paperHex, inkHex, isDark } = resolvePaperColors(settings);
-  const weightProps = computeWeightProperties(settings.paperWeight);
-  const rng = mulberry32(pageNumber * 7919 + (side === 'left' ? 17 : 31));
+/**
+ * Extracts normalized [0..1] text line bounding boxes from a reflowable PaginatedPage
+ * so the Marker tool can snap cleanly onto text lines.
+ */
+export function extractReflowableTextLines(
+  page: PaginatedPage | undefined,
+  pageWidth: number,
+  pageHeight: number
+): TextLineBox[] {
+  if (!page) return [];
+  const boxes: TextLineBox[] = [];
+  for (const line of page.lines) {
+    if (line.isDivider || !line.text.trim()) continue;
+    const estWidth = Math.min(pageWidth - line.x - pageWidth * 0.08, line.text.length * line.fontSize * 0.52);
+    boxes.push({
+      x: line.x / pageWidth,
+      y: line.y / pageHeight,
+      width: Math.max(0.02, estWidth / pageWidth),
+      height: (line.fontSize * 1.18) / pageHeight,
+      text: line.text,
+    });
+  }
+  return boxes;
+}
+
+// Reusable cached paper background canvases keyed by visual settings (eliminates per-turn stutter!)
+const paperBgCache = new Map<string, HTMLCanvasElement>();
+
+function getCachedPaperBackground(
+  side: 'left' | 'right',
+  width: number,
+  height: number,
+  settings: ReaderSettings
+): HTMLCanvasElement {
+  const key = `${side}|${width}x${height}|${settings.paperColor}|${settings.customPaperHex}|${settings.paperAge}|${settings.paperWear}`;
+  const existing = paperBgCache.get(key);
+  if (existing) return existing;
+
+  const bg = document.createElement('canvas');
+  bg.width = width;
+  bg.height = height;
+  const ctx = bg.getContext('2d');
+  if (!ctx) return bg;
+
+  const { paperHex, isDark } = resolvePaperColors(settings);
+  const rng = mulberry32(side === 'left' ? 7919 : 15485);
 
   // 1. Base paper fill
-  ctx.save();
-  ctx.globalCompositeOperation = 'source-over';
   ctx.fillStyle = paperHex;
   ctx.fillRect(0, 0, width, height);
 
-  // 2. Subtle paper fiber & grain (scales with paperWear + baseline tactile feel)
+  // 2. Subtle paper fiber & grain
   const grainAmount = 0.08 + (settings.paperWear / 100) * 0.25;
-  const speckCount = Math.floor(600 + (settings.paperWear / 100) * 1800);
+  const speckCount = Math.floor(550 + (settings.paperWear / 100) * 1400);
   for (let i = 0; i < speckCount; i++) {
     const x = rng() * width;
     const y = rng() * height;
@@ -246,8 +280,7 @@ export function renderBasePageToCanvas(
     ctx.fillStyle = edgeGrad;
     ctx.fillRect(0, 0, width, height);
 
-    // Deterministic foxing spots
-    const foxCount = Math.floor(age * 45);
+    const foxCount = Math.floor(age * 42);
     for (let i = 0; i < foxCount; i++) {
       const fx = rng() * width;
       const fy = rng() * height;
@@ -262,52 +295,7 @@ export function renderBasePageToCanvas(
     }
   }
 
-  // 4. Show-through (reverse side of the sheet mirrored at low opacity based on GSM)
-  if (weightProps.showThroughOpacity > 0.005) {
-    ctx.save();
-    ctx.translate(width, 0);
-    ctx.scale(-1, 1);
-    ctx.globalAlpha = weightProps.showThroughOpacity;
-    if (options.reverseReflowablePage) {
-      drawReflowableContent(
-        ctx,
-        options.reverseReflowablePage,
-        width,
-        height,
-        settings,
-        inkHex,
-        options.bookTitle,
-        weightProps.showThroughOpacity
-      );
-    } else if (options.reverseFixedCanvas) {
-      ctx.globalAlpha = weightProps.showThroughOpacity;
-      ctx.drawImage(options.reverseFixedCanvas, 0, 0, width, height);
-    }
-    ctx.restore();
-  }
-
-  // 5. Primary page content
-  if (options.fixedContentCanvas) {
-    ctx.save();
-    if (!isDark) {
-      ctx.globalCompositeOperation = 'multiply';
-    }
-    ctx.globalAlpha = 1 - (settings.paperAge / 100) * 0.14;
-    ctx.drawImage(options.fixedContentCanvas, 0, 0, width, height);
-    ctx.restore();
-  } else if (options.reflowablePage) {
-    drawReflowableContent(
-      ctx,
-      options.reflowablePage,
-      width,
-      height,
-      settings,
-      inkHex,
-      options.bookTitle
-    );
-  }
-
-  // 6. Wear layer: creases, edge softening, corner wear
+  // 4. Wear layer: creases & fore-edge softening
   if (settings.paperWear > 0) {
     const wear = settings.paperWear / 100;
     if (wear > 0.25) {
@@ -334,17 +322,87 @@ export function renderBasePageToCanvas(
     ctx.fillRect(0, 0, width, height);
   }
 
-  // 7. Spine gutter shadow (gives 3D depth where page meets binding)
-  const gutterWidth = Math.round(width * 0.11);
+  // 5. Spine gutter shadow
+  const gutterWidth = Math.round(width * 0.1);
   const gutterGrad =
     side === 'right'
       ? ctx.createLinearGradient(0, 0, gutterWidth, 0)
       : ctx.createLinearGradient(width, 0, width - gutterWidth, 0);
-  gutterGrad.addColorStop(0, 'rgba(20, 12, 5, 0.36)');
-  gutterGrad.addColorStop(0.45, 'rgba(20, 12, 5, 0.11)');
+  gutterGrad.addColorStop(0, 'rgba(20, 12, 5, 0.34)');
+  gutterGrad.addColorStop(0.45, 'rgba(20, 12, 5, 0.1)');
   gutterGrad.addColorStop(1, 'rgba(20, 12, 5, 0)');
   ctx.fillStyle = gutterGrad;
   ctx.fillRect(side === 'right' ? 0 : width - gutterWidth, 0, gutterWidth, height);
+
+  if (paperBgCache.size > 12) {
+    const oldest = paperBgCache.keys().next().value;
+    if (oldest) paperBgCache.delete(oldest);
+  }
+  paperBgCache.set(key, bg);
+  return bg;
+}
+
+export function renderBasePageToCanvas(
+  canvas: HTMLCanvasElement,
+  options: Omit<RenderPageOptions, 'strokes'>
+): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const { width, height } = canvas;
+  const { settings, side } = options;
+  const { inkHex, isDark } = resolvePaperColors(settings);
+  const weightProps = computeWeightProperties(settings.paperWeight);
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-over';
+
+  // 1. Instant cached paper background (base color + grain + age + foxing + wear + gutter)
+  const bg = getCachedPaperBackground(side, width, height, settings);
+  ctx.drawImage(bg, 0, 0);
+
+  // 2. Show-through (reverse side of the sheet mirrored at low opacity based on GSM)
+  if (weightProps.showThroughOpacity > 0.005) {
+    ctx.save();
+    ctx.translate(width, 0);
+    ctx.scale(-1, 1);
+    if (options.reverseReflowablePage) {
+      drawReflowableContent(
+        ctx,
+        options.reverseReflowablePage,
+        width,
+        height,
+        settings,
+        inkHex,
+        options.bookTitle,
+        weightProps.showThroughOpacity
+      );
+    } else if (options.reverseFixedCanvas) {
+      ctx.globalAlpha = weightProps.showThroughOpacity;
+      ctx.drawImage(options.reverseFixedCanvas, 0, 0, width, height);
+    }
+    ctx.restore();
+  }
+
+  // 3. Primary page content
+  if (options.fixedContentCanvas) {
+    ctx.save();
+    if (!isDark) {
+      ctx.globalCompositeOperation = 'multiply';
+    }
+    ctx.globalAlpha = 1 - (settings.paperAge / 100) * 0.14;
+    ctx.drawImage(options.fixedContentCanvas, 0, 0, width, height);
+    ctx.restore();
+  } else if (options.reflowablePage) {
+    drawReflowableContent(
+      ctx,
+      options.reflowablePage,
+      width,
+      height,
+      settings,
+      inkHex,
+      options.bookTitle
+    );
+  }
 
   ctx.restore();
 }

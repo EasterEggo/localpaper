@@ -114,7 +114,8 @@ function parseTxt(buffer: Buffer, filename: string): ParsedBookResult {
     .map((p) => p.trim())
     .filter(Boolean);
 
-  const chapterHeadingRe = /^(chapter|part|book|section|prologue|epilogue)\b.*$/i;
+  const chapterHeadingRe =
+    /^(chapter|cap[ií]tulo|chapitre|kapitel|part|parte|book|livro|libro|section|se[cç][aã]o|prologue|pr[oó]logo|epilogue|ep[ií]logo|[IVXLCDM]+\.\s+\S)\b.*$/i;
   const chapters: Chapter[] = [];
   let current: Chapter = { id: 'ch-1', title: titleFromFilename(filename), blocks: [] };
 
@@ -236,9 +237,18 @@ async function parseEpub(buffer: Buffer, filename: string): Promise<ParsedBookRe
   const $opf = cheerio.load(opfXml, { xmlMode: true });
   const opfDir = path.posix.dirname(opfPath);
 
+  const zipFilesByLower = new Map<string, JSZip.JSZipObject>();
+  for (const [key, obj] of Object.entries(zip.files)) {
+    zipFilesByLower.set(path.posix.normalize(key).toLowerCase(), obj);
+  }
+  const findZipFile = (p: string): JSZip.JSZipObject | null => {
+    const norm = path.posix.normalize(p).replace(/^\.\//, '');
+    return zip.file(norm) ?? zipFilesByLower.get(norm.toLowerCase()) ?? null;
+  };
+
   const resolveHref = (href: string) => {
-    const clean = decodeURIComponent(href.split('#')[0]);
-    return opfDir === '.' ? clean : path.posix.join(opfDir, clean);
+    const clean = decodeURIComponent(href.split('#')[0]).replace(/^\.\//, '');
+    return path.posix.normalize(opfDir === '.' ? clean : path.posix.join(opfDir, clean));
   };
 
   const title =
@@ -267,8 +277,10 @@ async function parseEpub(buffer: Buffer, filename: string): Promise<ParsedBookRe
     const label = rawLabel.replace(/\s+/g, ' ').trim();
     if (!rawHref || !label) return;
     const [filePart, fragPart] = rawHref.split('#');
-    const decodedFile = decodeURIComponent(filePart || '');
-    const fullFile = baseDir === '.' ? decodedFile : path.posix.normalize(path.posix.join(baseDir, decodedFile));
+    const decodedFile = decodeURIComponent(filePart || '').replace(/^\.\//, '');
+    const fullFile = (
+      baseDir === '.' ? decodedFile : path.posix.normalize(path.posix.join(baseDir, decodedFile))
+    ).toLowerCase();
     if (fragPart) {
       tocByAnchor.set(`${fullFile}#${decodeURIComponent(fragPart)}`, label);
     }
@@ -282,7 +294,7 @@ async function parseEpub(buffer: Buffer, filename: string): Promise<ParsedBookRe
   for (const item of manifest.values()) {
     if (item.properties.split(/\s+/).includes('nav')) {
       navHref = resolveHref(item.href);
-      const navEntry = zip.file(navHref);
+      const navEntry = findZipFile(navHref);
       if (navEntry) {
         const navHtml = await navEntry.async('string');
         const $nav = cheerio.load(navHtml);
@@ -306,14 +318,25 @@ async function parseEpub(buffer: Buffer, filename: string): Promise<ParsedBookRe
   }
   if (ncxItem) {
     const ncxFull = resolveHref(ncxItem.href);
-    const ncxEntry = zip.file(ncxFull);
+    const ncxEntry = findZipFile(ncxFull);
     if (ncxEntry) {
       const ncxXml = await ncxEntry.async('string');
       const $ncx = cheerio.load(ncxXml, { xmlMode: true });
       const ncxDir = path.posix.dirname(ncxFull);
-      $ncx('navPoint').each((_, np) => {
-        const label = $ncx(np).children('navLabel').first().text();
-        const src = $ncx(np).children('content').first().attr('src');
+      $ncx('*').each((_, el) => {
+        if (el.type !== 'tag') return;
+        const local = (el.tagName || '').split(':').pop()?.toLowerCase();
+        if (local !== 'navpoint') return;
+        let label = '';
+        let src: string | undefined;
+        $ncx(el)
+          .children()
+          .each((__, child) => {
+            if (child.type !== 'tag') return;
+            const cLocal = (child.tagName || '').split(':').pop()?.toLowerCase();
+            if (cLocal === 'navlabel') label = $ncx(child).text();
+            if (cLocal === 'content') src = $ncx(child).attr('src');
+          });
         registerTocLink(ncxDir, src, label);
       });
     }
@@ -357,11 +380,12 @@ async function parseEpub(buffer: Buffer, filename: string): Promise<ParsedBookRe
   for (let i = 0; i < spineIds.length; i++) {
     const item = manifest.get(spineIds[i]);
     if (!item) continue;
-    const resolvedPath = path.posix.normalize(resolveHref(item.href));
-    if (navHref && resolvedPath === path.posix.normalize(navHref) && spineIds.length > 1) {
+    const resolvedPath = resolveHref(item.href);
+    const resolvedLower = resolvedPath.toLowerCase();
+    if (navHref && resolvedLower === navHref.toLowerCase() && spineIds.length > 1) {
       continue;
     }
-    const entry = zip.file(resolvedPath);
+    const entry = findZipFile(resolvedPath);
     if (!entry) continue;
     const xhtml = await entry.async('string');
     const { title: chTitle, blocks } = htmlToBlocks(xhtml);
@@ -387,7 +411,7 @@ async function parseEpub(buffer: Buffer, filename: string): Promise<ParsedBookRe
         const preBlocks = blocks.slice(0, splitIndices[0]);
         chapters.push({
           id: `ch-${chapters.length + 1}`,
-          title: tocByFile.get(resolvedPath) || chTitle || title,
+          title: tocByFile.get(resolvedLower) || chTitle || title,
           blocks: preBlocks,
         });
       }
@@ -411,8 +435,8 @@ async function parseEpub(buffer: Buffer, filename: string): Promise<ParsedBookRe
 
     const heading = blocks.find((b) => b.type === 'heading');
     const tocLabel =
-      tocByFile.get(resolvedPath) ||
-      Array.from(tocByAnchor.entries()).find(([k]) => k.startsWith(`${resolvedPath}#`))?.[1];
+      tocByFile.get(resolvedLower) ||
+      Array.from(tocByAnchor.entries()).find(([k]) => k.startsWith(`${resolvedLower}#`))?.[1];
     const resolvedChapterTitle =
       tocLabel ||
       (heading && 'text' in heading ? heading.text : undefined) ||

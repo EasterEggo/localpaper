@@ -225,3 +225,79 @@ export function hitTestStroke(
   }
   return false;
 }
+
+export interface TextLineBox {
+  /** Normalized [0..1] left X */
+  x: number;
+  /** Normalized [0..1] top Y */
+  y: number;
+  /** Normalized [0..1] width */
+  width: number;
+  /** Normalized [0..1] height */
+  height: number;
+  text: string;
+}
+
+export interface SnappedHighlightSegment {
+  x1: number;
+  x2: number;
+  /** Vertical center of the highlighted line [0..1] */
+  y: number;
+  /** Line height [0..1] */
+  height: number;
+}
+
+/**
+ * Snaps a marker drag from start -> end onto OCR or reflowable text line boxes.
+ * Returns empty array if no text lines intersect the drag (allowing freehand fallback).
+ */
+export function snapMarkerToTextLines(
+  start: Pick<StrokePoint, 'x' | 'y'>,
+  end: Pick<StrokePoint, 'x' | 'y'>,
+  lines: TextLineBox[]
+): SnappedHighlightSegment[] {
+  if (lines.length === 0) return [];
+
+  // Normalize reading order: topPt is earlier in reading flow
+  const topFirst = start.y < end.y - 0.012 || (Math.abs(start.y - end.y) <= 0.012 && start.x <= end.x);
+  const a = topFirst ? start : end;
+  const b = topFirst ? end : start;
+
+  const minY = Math.min(a.y, b.y);
+  const maxY = Math.max(a.y, b.y);
+  const padY = 0.008;
+
+  const matching = lines
+    .filter((ln) => ln.y + ln.height + padY >= minY && ln.y - padY <= maxY)
+    .sort((l1, l2) => l1.y - l2.y || l1.x - l2.x);
+
+  if (matching.length === 0) return [];
+
+  if (matching.length === 1) {
+    const ln = matching[0];
+    const lx1 = ln.x;
+    const lx2 = ln.x + ln.width;
+    const x1 = clamp(Math.min(a.x, b.x), lx1, lx2);
+    const x2 = clamp(Math.max(a.x, b.x), lx1, lx2);
+    if (x2 - x1 < 0.004) return [];
+    return [{ x1, x2, y: ln.y + ln.height * 0.5, height: ln.height }];
+  }
+
+  const segments: SnappedHighlightSegment[] = [];
+  for (let i = 0; i < matching.length; i++) {
+    const ln = matching[i];
+    const lx1 = ln.x;
+    const lx2 = ln.x + ln.width;
+    let x1 = lx1;
+    let x2 = lx2;
+    if (i === 0) {
+      x1 = clamp(a.x, lx1, lx2);
+    } else if (i === matching.length - 1) {
+      x2 = clamp(b.x, lx1, lx2);
+    }
+    if (x2 - x1 >= 0.004) {
+      segments.push({ x1, x2, y: ln.y + ln.height * 0.5, height: ln.height });
+    }
+  }
+  return segments;
+}
