@@ -102,9 +102,84 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     color: '#2b2a29',
     width: 2.5,
     opacity: 0.85,
+    magnifierZoom: 2.2,
+    magnifierRadius: 95,
   });
   const toolStateRef = useRef(toolState);
   toolStateRef.current = toolState;
+
+  const magnifierCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const magnifierHitRef = useRef<(PagePointerHit & { clientX: number; clientY: number }) | null>(null);
+
+  const drawMagnifierLens = useCallback(() => {
+    const lens = magnifierCanvasRef.current;
+    const hit = magnifierHitRef.current;
+    const canvases = canvasesRef.current;
+    if (!lens || !hit || !canvases || toolStateRef.current.tool !== 'magnifier') {
+      if (lens) lens.style.display = 'none';
+      return;
+    }
+
+    const radius = toolStateRef.current.magnifierRadius ?? 95;
+    const zoom = toolStateRef.current.magnifierZoom ?? 2.2;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const diameter = radius * 2;
+
+    if (lens.width !== diameter * dpr || lens.height !== diameter * dpr) {
+      lens.width = diameter * dpr;
+      lens.height = diameter * dpr;
+    }
+
+    lens.style.display = 'block';
+    lens.style.width = `${diameter}px`;
+    lens.style.height = `${diameter}px`;
+    lens.style.left = `${hit.clientX - radius}px`;
+    lens.style.top = `${hit.clientY - radius}px`;
+
+    const ctx = lens.getContext('2d');
+    if (!ctx) return;
+
+    const src = hit.side === 'left' ? canvases.left : canvases.right;
+    // Source crop size in offscreen canvas pixels
+    const sampleSize = (diameter / zoom) * (CANVAS_W / 460);
+    const cx = hit.x * CANVAS_W;
+    const cy = hit.y * CANVAS_H;
+    const sx = cx - sampleSize / 2;
+    const sy = cy - sampleSize / 2;
+
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, diameter, diameter);
+
+    ctx.beginPath();
+    ctx.arc(radius, radius, radius - 2, 0, Math.PI * 2);
+    ctx.clip();
+
+    // Fill background matching paper edge when near page border
+    ctx.fillStyle = '#181410';
+    ctx.fillRect(0, 0, diameter, diameter);
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(src, sx, sy, sampleSize, sampleSize, 0, 0, diameter, diameter);
+
+    // Subtle glass specular highlight
+    const glassGrad = ctx.createRadialGradient(
+      radius * 0.65,
+      radius * 0.55,
+      radius * 0.1,
+      radius,
+      radius,
+      radius
+    );
+    glassGrad.addColorStop(0, 'rgba(255, 255, 255, 0.12)');
+    glassGrad.addColorStop(0.7, 'rgba(255, 255, 255, 0)');
+    glassGrad.addColorStop(1, 'rgba(0, 0, 0, 0.18)');
+    ctx.fillStyle = glassGrad;
+    ctx.fillRect(0, 0, diameter, diameter);
+
+    ctx.restore();
+  }, []);
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -757,6 +832,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       onPointerDown: handlePointerDown,
       onPointerMove: handlePointerMove,
       onPointerUp: handlePointerUp,
+      onMagnifierMove: (hit) => {
+        magnifierHitRef.current = hit;
+        drawMagnifierLens();
+      },
     });
     sceneRef.current = scene;
 
@@ -781,10 +860,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     skipNextSpreadRenderRef.current = false;
   }, [settings, pages, loading]);
 
-  // Sync annotation mode
+  // Sync annotation & magnifier modes
   useEffect(() => {
-    sceneRef.current?.setAnnotationMode(toolState.tool !== 'read');
-  }, [toolState.tool]);
+    const isAnnot =
+      toolState.tool === 'pencil' ||
+      toolState.tool === 'marker' ||
+      toolState.tool === 'pen' ||
+      toolState.tool === 'eraser';
+    const isMag = toolState.tool === 'magnifier';
+    sceneRef.current?.setAnnotationMode(isAnnot);
+    sceneRef.current?.setMagnifierMode(isMag);
+    drawMagnifierLens();
+  }, [toolState.tool, toolState.magnifierZoom, toolState.magnifierRadius, leftPage, drawMagnifierLens]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -793,6 +880,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         e.preventDefault();
         if (confirmClearSpread) {
           setConfirmClearSpread(false);
+        } else if (toolStateRef.current.tool === 'magnifier') {
+          setToolState((prev) => ({ ...prev, tool: 'read' }));
         } else if (settingsOpen) {
           setSettingsOpen(false);
         } else if (tocOpen) {
@@ -1025,6 +1114,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       />
 
       {loading && <div className="lp-loading-badge">Opening book…</div>}
+
+      <canvas
+        ref={magnifierCanvasRef}
+        className="lp-magnifier-lens"
+        aria-label="Magnifier Lens"
+        style={{ display: 'none' }}
+      />
     </div>
   );
 };

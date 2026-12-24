@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   Hand,
+  Search,
   Pencil,
   Highlighter,
   PenTool,
@@ -11,13 +12,15 @@ import {
 } from 'lucide-react';
 import type { AnnotationTool } from '@localpaper/shared';
 
-export type ActiveTool = 'read' | AnnotationTool | 'eraser';
+export type ActiveTool = 'read' | 'magnifier' | AnnotationTool | 'eraser';
 
 export interface ToolState {
   tool: ActiveTool;
   color: string;
   width: number;
   opacity: number;
+  magnifierZoom?: number;
+  magnifierRadius?: number;
 }
 
 const MARKER_COLORS = ['#f7df4c', '#8de0a8', '#f5a3b7', '#8cc9f5', '#cba8f5'];
@@ -64,6 +67,13 @@ export const AnnotationToolbar: React.FC<AnnotationToolbarProps> = ({
         width: 3.2,
         opacity: 0.95,
       });
+    } else if (tool === 'magnifier') {
+      onChange({
+        ...state,
+        tool,
+        magnifierZoom: state.magnifierZoom ?? 2.2,
+        magnifierRadius: state.magnifierRadius ?? 95,
+      });
     } else {
       onChange({ ...state, tool });
     }
@@ -87,6 +97,14 @@ export const AnnotationToolbar: React.FC<AnnotationToolbarProps> = ({
         aria-label="Read Mode"
       >
         <Hand size={17} />
+      </button>
+      <button
+        className={`lp-tool-btn ${state.tool === 'magnifier' ? 'active' : ''}`}
+        onClick={() => selectTool('magnifier')}
+        title="Magnifier Lens"
+        aria-label="Magnifier"
+      >
+        <Search size={17} />
       </button>
       <button
         className={`lp-tool-btn ${state.tool === 'pencil' ? 'active' : ''}`}
@@ -144,6 +162,34 @@ export const AnnotationToolbar: React.FC<AnnotationToolbarProps> = ({
             step={0.5}
             value={state.width}
             onChange={(e) => onChange({ ...state, width: Number(e.target.value) })}
+          />
+        </>
+      )}
+
+      {state.tool === 'magnifier' && (
+        <>
+          <span className="lp-divider-v" />
+          <input
+            type="range"
+            className="lp-width-slider"
+            aria-label="Magnifier Zoom"
+            title={`Zoom: ${(state.magnifierZoom ?? 2.2).toFixed(1)}×`}
+            min={1.4}
+            max={3.6}
+            step={0.2}
+            value={state.magnifierZoom ?? 2.2}
+            onChange={(e) => onChange({ ...state, magnifierZoom: Number(e.target.value) })}
+          />
+          <input
+            type="range"
+            className="lp-width-slider"
+            aria-label="Magnifier Radius"
+            title={`Radius: ${state.magnifierRadius ?? 95}px`}
+            min={65}
+            max={145}
+            step={5}
+            value={state.magnifierRadius ?? 95}
+            onChange={(e) => onChange({ ...state, magnifierRadius: Number(e.target.value) })}
           />
         </>
       )}

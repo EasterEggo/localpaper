@@ -23,6 +23,9 @@ export interface BookSceneCallbacks {
   onPointerDown?: (hit: PagePointerHit) => void;
   onPointerMove?: (hit: PagePointerHit) => void;
   onPointerUp?: () => void;
+  onMagnifierMove?: (
+    hit: (PagePointerHit & { clientX: number; clientY: number }) | null
+  ) => void;
 }
 
 const PAGE_W = 2.05;
@@ -71,6 +74,7 @@ export class BookScene {
   private settings: ReaderSettings;
   private callbacks: BookSceneCallbacks;
   private isAnnotationMode = false;
+  private isMagnifierMode = false;
   private isPointerDrawing = false;
   private pointerDownPos: { x: number; y: number } | null = null;
   private edgeClickCandidate: -1 | 1 | null = null;
@@ -415,7 +419,21 @@ export class BookScene {
     this.isAnnotationMode = active;
     this.pointerDownPos = null;
     this.edgeClickCandidate = null;
-    this.renderer.domElement.style.cursor = active ? 'crosshair' : 'default';
+    if (!this.isMagnifierMode) {
+      this.renderer.domElement.style.cursor = active ? 'crosshair' : 'default';
+    }
+  }
+
+  public setMagnifierMode(active: boolean): void {
+    this.isMagnifierMode = active;
+    this.pointerDownPos = null;
+    this.edgeClickCandidate = null;
+    if (!active) {
+      this.callbacks.onMagnifierMove?.(null);
+      this.renderer.domElement.style.cursor = this.isAnnotationMode ? 'crosshair' : 'default';
+    } else {
+      this.renderer.domElement.style.cursor = 'zoom-in';
+    }
   }
 
   public markTexturesDirty(): void {
@@ -531,6 +549,14 @@ export class BookScene {
   };
 
   private handlePointerMove = (ev: PointerEvent) => {
+    if (this.isMagnifierMode) {
+      const hit = this.getPointerHit(ev);
+      this.renderer.domElement.style.cursor = hit ? 'none' : 'default';
+      this.callbacks.onMagnifierMove?.(
+        hit ? { ...hit, clientX: ev.clientX, clientY: ev.clientY } : null
+      );
+      return;
+    }
     if (!this.isAnnotationMode) {
       const hit = this.getPointerHit(ev);
       const canTurnEdge =
@@ -544,6 +570,12 @@ export class BookScene {
     const hit = this.getPointerHit(ev);
     if (!hit) return;
     this.callbacks.onPointerMove?.(hit);
+  };
+
+  private handlePointerLeave = () => {
+    if (this.isMagnifierMode) {
+      this.callbacks.onMagnifierMove?.(null);
+    }
   };
 
   private handlePointerUp = (ev: PointerEvent) => {
@@ -575,6 +607,7 @@ export class BookScene {
     const dom = this.renderer.domElement;
     dom.addEventListener('wheel', this.handleWheel, { passive: false });
     dom.addEventListener('pointerdown', this.handlePointerDown);
+    dom.addEventListener('pointerleave', this.handlePointerLeave);
     window.addEventListener('pointermove', this.handlePointerMove);
     window.addEventListener('pointerup', this.handlePointerUp);
     window.addEventListener('resize', this.handleResize);
@@ -633,6 +666,7 @@ export class BookScene {
     const dom = this.renderer.domElement;
     dom.removeEventListener('wheel', this.handleWheel);
     dom.removeEventListener('pointerdown', this.handlePointerDown);
+    dom.removeEventListener('pointerleave', this.handlePointerLeave);
     window.removeEventListener('pointermove', this.handlePointerMove);
     window.removeEventListener('pointerup', this.handlePointerUp);
     window.removeEventListener('resize', this.handleResize);

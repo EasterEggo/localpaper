@@ -87,4 +87,38 @@ describe('AnnotationToolbar', () => {
       expect.objectContaining({ tool: 'pen', color: '#8cc9f5' })
     );
   });
+
+  it('selects Magnifier tool and exposes zoom and radius controls', () => {
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <AnnotationToolbar
+        state={initial}
+        canUndo={false}
+        canRedo={false}
+        onChange={onChange}
+        onUndo={vi.fn()}
+        onRedo={vi.fn()}
+        onClearPage={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByLabelText('Magnifier'));
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ tool: 'magnifier' }));
+
+    rerender(
+      <AnnotationToolbar
+        state={{ ...initial, tool: 'magnifier', magnifierZoom: 2.2, magnifierRadius: 95 }}
+        canUndo={false}
+        canRedo={false}
+        onChange={onChange}
+        onUndo={vi.fn()}
+        onRedo={vi.fn()}
+        onClearPage={vi.fn()}
+      />
+    );
+
+    const zoomSlider = screen.getByLabelText('Magnifier Zoom');
+    fireEvent.change(zoomSlider, { target: { value: '3.0' } });
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ magnifierZoom: 3.0 }));
+  });
 });

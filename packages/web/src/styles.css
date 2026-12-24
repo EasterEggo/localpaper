@@ -1037,6 +1037,17 @@ button {
   font-size: 0.88rem;
 }
 
+.lp-magnifier-lens {
+  position: fixed;
+  z-index: 30;
+  border-radius: 50%;
+  border: 2.5px solid rgba(223, 167, 91, 0.85);
+  box-shadow:
+    0 14px 36px rgba(0, 0, 0, 0.55),
+    inset 0 0 14px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+}
+
 /* Responsive Tablet & Mobile HUD Rules */
 @media (max-width: 900px) {
   .lp-drawer {

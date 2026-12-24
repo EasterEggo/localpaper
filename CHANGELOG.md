@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-24
+### Added
+- **Magnifier Lens Tool**: Added a magnifying glass tool to the left toolbar (`AnnotationToolbar.tsx`) that follows the cursor over 3D book pages via Three.js raycasting, rendering a circular high-DPI zoomed lens directly from the `1024×1440` page canvases with adjustable Zoom (`1.4×–3.6×`) and Radius (`65–145px`) sliders and `Escape` to exit
+
 ## [1.3.2] - 2026-12-24
 ### Added
 - **PDF Zoom & Margin Trim** (`pdfScale` in `ReaderSettings`, `85%–160%` slider in `SettingsDrawer`): trims outer PDF margin/header whitespace and enlarges PDF body text crisply while keeping OCR marker highlighting aligned

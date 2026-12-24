@@ -17,6 +17,7 @@ vi.mock('../../three/BookScene.js', () => ({
     setBookMeta: vi.fn(),
     applySettings: vi.fn(),
     setAnnotationMode: vi.fn(),
+    setMagnifierMode: vi.fn(),
     markTexturesDirty: vi.fn(),
     markSideTextureDirty: vi.fn(),
     flushSideTextureNow: vi.fn(),
