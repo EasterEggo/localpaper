@@ -72,6 +72,8 @@ export class BookScene {
   private callbacks: BookSceneCallbacks;
   private isAnnotationMode = false;
   private isPointerDrawing = false;
+  private pointerDownPos: { x: number; y: number } | null = null;
+  private edgeClickCandidate: -1 | 1 | null = null;
 
   // Discrete smooth 1-scroll page-turn animation state
   private activeTurn: {
@@ -408,7 +410,9 @@ export class BookScene {
 
   public setAnnotationMode(active: boolean): void {
     this.isAnnotationMode = active;
-    this.renderer.domElement.style.cursor = active ? 'crosshair' : 'grab';
+    this.pointerDownPos = null;
+    this.edgeClickCandidate = null;
+    this.renderer.domElement.style.cursor = active ? 'crosshair' : 'default';
   }
 
   public markTexturesDirty(): void {
@@ -504,7 +508,19 @@ export class BookScene {
   };
 
   private handlePointerDown = (ev: PointerEvent) => {
-    if (!this.isAnnotationMode) return;
+    if (!this.isAnnotationMode) {
+      if (ev.button !== 0) return;
+      this.pointerDownPos = { x: ev.clientX, y: ev.clientY };
+      const hit = this.getPointerHit(ev);
+      if (hit && hit.side === 'left' && hit.x <= 0.22 && this.callbacks.canTurn(-1)) {
+        this.edgeClickCandidate = -1;
+      } else if (hit && hit.side === 'right' && hit.x >= 0.78 && this.callbacks.canTurn(1)) {
+        this.edgeClickCandidate = 1;
+      } else {
+        this.edgeClickCandidate = null;
+      }
+      return;
+    }
     const hit = this.getPointerHit(ev);
     if (!hit) return;
     this.isPointerDrawing = true;
@@ -512,13 +528,34 @@ export class BookScene {
   };
 
   private handlePointerMove = (ev: PointerEvent) => {
-    if (!this.isAnnotationMode || !this.isPointerDrawing) return;
+    if (!this.isAnnotationMode) {
+      const hit = this.getPointerHit(ev);
+      const canTurnEdge =
+        hit !== null &&
+        ((hit.side === 'left' && hit.x <= 0.22 && this.callbacks.canTurn(-1)) ||
+          (hit.side === 'right' && hit.x >= 0.78 && this.callbacks.canTurn(1)));
+      this.renderer.domElement.style.cursor = canTurnEdge ? 'pointer' : 'default';
+      return;
+    }
+    if (!this.isPointerDrawing) return;
     const hit = this.getPointerHit(ev);
     if (!hit) return;
     this.callbacks.onPointerMove?.(hit);
   };
 
-  private handlePointerUp = () => {
+  private handlePointerUp = (ev: PointerEvent) => {
+    if (!this.isAnnotationMode) {
+      if (this.edgeClickCandidate !== null && this.pointerDownPos) {
+        const dx = ev.clientX - this.pointerDownPos.x;
+        const dy = ev.clientY - this.pointerDownPos.y;
+        if (Math.hypot(dx, dy) < 10) {
+          this.triggerAnimatedTurn(this.edgeClickCandidate);
+        }
+      }
+      this.edgeClickCandidate = null;
+      this.pointerDownPos = null;
+      return;
+    }
     if (!this.isPointerDrawing) return;
     this.isPointerDrawing = false;
     this.callbacks.onPointerUp?.();

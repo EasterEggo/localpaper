@@ -45,4 +45,14 @@ describe('TocPopover (Collapsible Subchapters)', () => {
     fireEvent.click(screen.getByLabelText('Collapse Part I: Foundations'));
     expect(screen.queryByText('1.1 Paper')).not.toBeInTheDocument();
   });
+
+  it('auto-expands ancestor branches and marks the active chapter when currentPage is provided', () => {
+    render(<TocPopover nodes={SAMPLE_TREE} currentPage={8} onNavigate={vi.fn()} />);
+
+    // Ancestor branch Part I: Foundations is auto-expanded so 1.2 Light is visible immediately
+    expect(screen.getByText('1.1 Paper')).toBeInTheDocument();
+    const activeBtn = screen.getByText('1.2 Light').closest('button');
+    expect(activeBtn).toHaveClass('active');
+    expect(activeBtn).toHaveAttribute('aria-current', 'location');
+  });
 });

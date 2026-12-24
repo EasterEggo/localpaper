@@ -1,7 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import JSZip from 'jszip';
 import { PDFDocument } from 'pdf-lib';
-import { parseBookBuffer, UnsupportedFormatError } from '../parsers/index.js';
+import {
+  isMachineTitle,
+  parseBookBuffer,
+  UnsupportedFormatError,
+} from '../parsers/index.js';
 
 async function createSampleEpub(): Promise<Buffer> {
   const zip = new JSZip();
@@ -239,6 +243,156 @@ describe('Multi-format Book Parsers', () => {
     expect(parsed.title).toBe('Sample Manual');
     expect(parsed.author).toBe('LocalPaper Author');
     expect(parsed.pageCount).toBe(3);
+  });
+
+  it('preserves nested EPUB2 toc.ncx tocLevel hierarchy including empty section cover pages', async () => {
+    const zip = new JSZip();
+    zip.file(
+      'META-INF/container.xml',
+      `<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`
+    );
+    zip.file(
+      'OEBPS/content.opf',
+      `<?xml version="1.0" encoding="utf-8"?>
+       <package xmlns="http://www.idpf.org/2007/opf" version="2.0">
+         <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Anthology</dc:title></metadata>
+         <manifest>
+           <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+           <item id="part1" href="part0000.html" media-type="application/xhtml+xml"/>
+           <item id="book1" href="book1.html" media-type="application/xhtml+xml"/>
+           <item id="ch1" href="ch1.html" media-type="application/xhtml+xml"/>
+         </manifest>
+         <spine toc="ncx">
+           <itemref idref="part1"/>
+           <itemref idref="book1"/>
+           <itemref idref="ch1"/>
+         </spine>
+       </package>`
+    );
+    zip.file(
+      'OEBPS/toc.ncx',
+      `<?xml version="1.0" encoding="utf-8"?>
+       <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/">
+         <navMap>
+           <navPoint id="p1">
+             <navLabel><text>Part I: Collected Works</text></navLabel>
+             <content src="part0000.html"/>
+             <navPoint id="b1">
+               <navLabel><text>Book One</text></navLabel>
+               <content src="book1.html"/>
+               <navPoint id="c1">
+                 <navLabel><text>Chapter 1: Beginnings</text></navLabel>
+                 <content src="ch1.html"/>
+               </navPoint>
+             </navPoint>
+           </navPoint>
+         </navMap>
+       </ncx>`
+    );
+    zip.file(
+      'OEBPS/part0000.html',
+      '<html><body><img src="cover.jpg" alt="Part I"/></body></html>'
+    );
+    zip.file('OEBPS/book1.html', '<html><body><p>Book one intro paragraph.</p></body></html>');
+    zip.file('OEBPS/ch1.html', '<html><body><p>Chapter body text.</p></body></html>');
+
+    const buf = Buffer.from(await zip.generateAsync({ type: 'nodebuffer' }));
+    const parsed = await parseBookBuffer(buf, 'anthology.epub');
+    expect(parsed.chapters).toHaveLength(3);
+    expect(parsed.chapters[0]).toMatchObject({
+      title: 'Part I: Collected Works',
+      tocLevel: 0,
+    });
+    expect(parsed.chapters[1]).toMatchObject({
+      title: 'Book One',
+      tocLevel: 1,
+    });
+    expect(parsed.chapters[2]).toMatchObject({
+      title: 'Chapter 1: Beginnings',
+      tocLevel: 2,
+    });
+  });
+
+  it('rejects machine <title> IDs like ebook_1984-4 while preserving literary titles and avoiding dual-TOC duplication', async () => {
+    expect(isMachineTitle('ebook_1984-4')).toBe(true);
+    expect(isMachineTitle('index_split_003')).toBe(true);
+    expect(isMachineTitle('unknown')).toBe(true);
+    expect(isMachineTitle('Catch-22')).toBe(false);
+    expect(isMachineTitle('Self-Portrait')).toBe(false);
+
+    const zip = new JSZip();
+    zip.file(
+      'META-INF/container.xml',
+      `<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`
+    );
+    zip.file(
+      'OEBPS/content.opf',
+      `<?xml version="1.0" encoding="utf-8"?>
+       <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+         <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Dual TOC Novel</dc:title></metadata>
+         <manifest>
+           <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+           <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+           <item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>
+           <item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/>
+           <item id="c3" href="c3.xhtml" media-type="application/xhtml+xml"/>
+         </manifest>
+         <spine toc="ncx">
+           <itemref idref="c1"/>
+           <itemref idref="c2"/>
+           <itemref idref="c3"/>
+         </spine>
+       </package>`
+    );
+    zip.file(
+      'OEBPS/nav.xhtml',
+      `<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+         <body>
+           <nav epub:type="toc">
+             <ol>
+               <li><a href="c1.xhtml">Section Alpha</a>
+                 <ol>
+                   <li><a href="c1.xhtml">Section Alpha</a></li>
+                 </ol>
+               </li>
+             </ol>
+           </nav>
+         </body>
+       </html>`
+    );
+    zip.file(
+      'OEBPS/toc.ncx',
+      `<?xml version="1.0" encoding="utf-8"?>
+       <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/">
+         <navMap>
+           <navPoint id="n1"><navLabel><text>NCX Duplicate Alpha</text></navLabel><content src="c1.xhtml"/></navPoint>
+           <navPoint id="n2"><navLabel><text>NCX Second</text></navLabel><content src="c2.xhtml"/></navPoint>
+         </navMap>
+       </ncx>`
+    );
+    zip.file(
+      'OEBPS/c1.xhtml',
+      '<html><head><title>ebook_1984-4</title></head><body><p>Opening prose here.</p></body></html>'
+    );
+    zip.file(
+      'OEBPS/c2.xhtml',
+      '<html><head><title>ebook_1984-4</title></head><body><p>Capítulo 1</p><p>Longer narrative body paragraph that continues the story in Spanish.</p></body></html>'
+    );
+    zip.file(
+      'OEBPS/c3.xhtml',
+      '<html><head><title>Catch-22</title></head><body><p>That was some catch, that Catch-22.</p></body></html>'
+    );
+
+    const buf = Buffer.from(await zip.generateAsync({ type: 'nodebuffer' }));
+    const parsed = await parseBookBuffer(buf, 'dual-toc.epub');
+    expect(parsed.chapters).toHaveLength(3);
+    // Uses EPUB3 nav label, does not fall back to toc.ncx when nav has entries
+    expect(parsed.chapters[0].title).toBe('Section Alpha');
+    expect(parsed.chapters[0].tocLevel).toBe(0);
+    // Rejects machine <title> ebook_1984-4 and picks short opening paragraph 'Capítulo 1'
+    expect(parsed.chapters[1].title).toBe('Capítulo 1');
+    // Preserves legitimate hyphenated literary title in <title>
+    expect(parsed.chapters[2].title).toBe('Catch-22');
   });
 
   it('throws UnsupportedFormatError when a Calibre-only format is uploaded without ebook-convert', async () => {

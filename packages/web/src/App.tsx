@@ -22,21 +22,98 @@ export const App: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
 
   const settingsTimer = useRef<number | null>(null);
+  const booksRef = useRef<BookMetadata[]>(books);
+  booksRef.current = books;
 
   const refreshLibrary = useCallback(async () => {
     try {
       const list = await fetchBooks();
       setBooks(list);
+      return list;
     } catch (err) {
       setError((err as Error).message);
+      return null;
     }
   }, []);
 
   useEffect(() => {
-    refreshLibrary();
+    let cancelled = false;
+    fetchBooks()
+      .then((list) => {
+        if (cancelled) return;
+        setBooks(list);
+        const match = /^#\/book\/([^/]+)$/.exec(window.location.hash);
+        if (match) {
+          let targetId = match[1];
+          try {
+            targetId = decodeURIComponent(targetId);
+          } catch {
+            // keep raw
+          }
+          const found = list.find((b) => b.id === targetId);
+          if (found) {
+            setActiveBook(found);
+          } else {
+            window.history.replaceState(
+              null,
+              '',
+              window.location.pathname + window.location.search
+            );
+          }
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) setError((err as Error).message);
+      });
+
     fetchSettings()
-      .then(setSettings)
+      .then((s) => {
+        if (!cancelled) setSettings(s);
+      })
       .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const match = /^#\/book\/([^/]+)$/.exec(window.location.hash);
+      if (match) {
+        let targetId = match[1];
+        try {
+          targetId = decodeURIComponent(targetId);
+        } catch {
+          // keep raw
+        }
+        const found = booksRef.current.find((b) => b.id === targetId);
+        if (found) {
+          setActiveBook(found);
+        }
+      } else {
+        setActiveBook(null);
+        refreshLibrary();
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, [refreshLibrary]);
+
+  const handleSelectBook = useCallback((book: BookMetadata) => {
+    const nextHash = `#/book/${encodeURIComponent(book.id)}`;
+    if (window.location.hash !== nextHash) {
+      window.location.hash = nextHash;
+    }
+    setActiveBook(book);
+  }, []);
+
+  const handleBack = useCallback(() => {
+    if (window.location.hash) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+    setActiveBook(null);
+    refreshLibrary();
   }, [refreshLibrary]);
 
   const handleSettingsChange = useCallback((next: ReaderSettings) => {
@@ -70,6 +147,19 @@ export const App: React.FC = () => {
       try {
         await deleteBook(id);
         setBooks((prev) => prev.filter((b) => b.id !== id));
+        setActiveBook((prev) => {
+          if (prev?.id === id) {
+            if (window.location.hash) {
+              window.history.replaceState(
+                null,
+                '',
+                window.location.pathname + window.location.search
+              );
+            }
+            return null;
+          }
+          return prev;
+        });
       } catch (err) {
         setError((err as Error).message);
       }
@@ -83,10 +173,7 @@ export const App: React.FC = () => {
         book={activeBook}
         settings={settings}
         onSettingsChange={handleSettingsChange}
-        onBack={() => {
-          setActiveBook(null);
-          refreshLibrary();
-        }}
+        onBack={handleBack}
       />
     );
   }
@@ -97,8 +184,9 @@ export const App: React.FC = () => {
       uploading={uploading}
       error={error}
       onUploadFiles={handleUploadFiles}
-      onSelectBook={setActiveBook}
+      onSelectBook={handleSelectBook}
       onDeleteBook={handleDeleteBook}
+      onDismissError={() => setError(null)}
     />
   );
 };

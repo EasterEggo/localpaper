@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { Chapter } from '@localpaper/shared';
 import type { PaginatedPage } from '../paginator.js';
-import { buildTocTree, countTocNodes } from '../tocTree.js';
+import { buildTocTree, countTocNodes, findActiveTocPath } from '../tocTree.js';
 
 describe('buildTocTree (Hierarchical Subchapters)', () => {
   it('nests h2 subchapters beneath their parent h1 chapter', () => {
@@ -37,5 +37,92 @@ describe('buildTocTree (Hierarchical Subchapters)', () => {
     const tree = buildTocTree(chapters, []);
     expect(tree).toHaveLength(1);
     expect(tree[0].children).toHaveLength(2);
+  });
+
+  it('respects explicit chapter.tocLevel over fallback regex heuristics', () => {
+    const chapters: Chapter[] = [
+      {
+        id: 'p1',
+        title: '1.2 Looks Like Subchapter But Is Top Level',
+        tocLevel: 0,
+        blocks: [{ type: 'heading', level: 3, text: 'Ignored heading level' }],
+      },
+      {
+        id: 'c1',
+        title: 'Part I Looks Like Top Level But Is Nested',
+        tocLevel: 1,
+        blocks: [{ type: 'heading', level: 1, text: 'Ignored heading level' }],
+      },
+      {
+        id: 'g1',
+        title: 'Deep Grandchild',
+        tocLevel: 2,
+        blocks: [],
+      },
+    ];
+    const pages: PaginatedPage[] = [
+      { pageNumber: 1, chapterId: 'p1', chapterTitle: 'p1', lines: [] },
+      { pageNumber: 4, chapterId: 'c1', chapterTitle: 'c1', lines: [] },
+      { pageNumber: 7, chapterId: 'g1', chapterTitle: 'g1', lines: [] },
+    ];
+
+    const tree = buildTocTree(chapters, pages);
+    expect(tree).toHaveLength(1);
+    expect(tree[0].id).toBe('p1');
+    expect(tree[0].children).toHaveLength(1);
+    expect(tree[0].children[0].id).toBe('c1');
+    expect(tree[0].children[0].children).toHaveLength(1);
+    expect(tree[0].children[0].children[0].id).toBe('g1');
+  });
+
+  it('findActiveTocPath identifies active node ID and full ancestor chain across edge pages', () => {
+    const tree = [
+      {
+        id: 'part-1',
+        title: 'Part I',
+        pageNumber: 3,
+        children: [
+          {
+            id: 'ch-1',
+            title: 'Chapter 1',
+            pageNumber: 3,
+            children: [
+              { id: 'sec-1', title: 'Section 1.1', pageNumber: 5, children: [] },
+              { id: 'sec-2', title: 'Section 1.2', pageNumber: 9, children: [] },
+            ],
+          },
+        ],
+      },
+      {
+        id: 'part-2',
+        title: 'Part II',
+        pageNumber: 15,
+        children: [],
+      },
+    ];
+
+    expect(findActiveTocPath([], 1)).toEqual({ activeId: null, ancestorIds: [] });
+    // Before first chapter
+    expect(findActiveTocPath(tree, 1)).toEqual({ activeId: null, ancestorIds: [] });
+    // Exact start page (parent and first child both start on page 3 -> picks child)
+    expect(findActiveTocPath(tree, 3)).toEqual({
+      activeId: 'ch-1',
+      ancestorIds: ['part-1'],
+    });
+    // Mid-chapter nested grandchild
+    expect(findActiveTocPath(tree, 7)).toEqual({
+      activeId: 'sec-1',
+      ancestorIds: ['part-1', 'ch-1'],
+    });
+    // Next sibling grandchild
+    expect(findActiveTocPath(tree, 12)).toEqual({
+      activeId: 'sec-2',
+      ancestorIds: ['part-1', 'ch-1'],
+    });
+    // Top-level next part
+    expect(findActiveTocPath(tree, 15)).toEqual({
+      activeId: 'part-2',
+      ancestorIds: [],
+    });
   });
 });

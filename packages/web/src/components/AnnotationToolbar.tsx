@@ -22,11 +22,14 @@ export interface ToolState {
 
 const MARKER_COLORS = ['#f7df4c', '#8de0a8', '#f5a3b7', '#8cc9f5', '#cba8f5'];
 const INK_COLORS = ['#2b2a29', '#1e325c', '#7a2021', '#21543d', '#6b4226'];
+const DARK_INK_COLORS = ['#e8e4da', '#f3c677', '#8cc9f5', '#f5a3b7', '#8de0a8'];
 
 interface AnnotationToolbarProps {
   state: ToolState;
   canUndo: boolean;
   canRedo: boolean;
+  canClear?: boolean;
+  isDarkPaper?: boolean;
   onChange: (next: ToolState) => void;
   onUndo: () => void;
   onRedo: () => void;
@@ -37,6 +40,8 @@ export const AnnotationToolbar: React.FC<AnnotationToolbarProps> = ({
   state,
   canUndo,
   canRedo,
+  canClear = true,
+  isDarkPaper = false,
   onChange,
   onUndo,
   onRedo,
@@ -44,17 +49,32 @@ export const AnnotationToolbar: React.FC<AnnotationToolbarProps> = ({
 }) => {
   const selectTool = (tool: ActiveTool) => {
     if (tool === 'pencil') {
-      onChange({ tool, color: '#2b2a29', width: 2.5, opacity: 0.85 });
+      onChange({
+        tool,
+        color: isDarkPaper ? '#e8e4da' : '#2b2a29',
+        width: 2.5,
+        opacity: 0.85,
+      });
     } else if (tool === 'marker') {
       onChange({ tool, color: '#f7df4c', width: 22, opacity: 0.48 });
     } else if (tool === 'pen') {
-      onChange({ tool, color: '#1e325c', width: 3.2, opacity: 0.95 });
+      onChange({
+        tool,
+        color: isDarkPaper ? '#8cc9f5' : '#1e325c',
+        width: 3.2,
+        opacity: 0.95,
+      });
     } else {
       onChange({ ...state, tool });
     }
   };
 
-  const swatches = state.tool === 'marker' ? MARKER_COLORS : INK_COLORS;
+  const swatches =
+    state.tool === 'marker'
+      ? MARKER_COLORS
+      : isDarkPaper
+        ? DARK_INK_COLORS
+        : INK_COLORS;
   const showDrawingControls =
     state.tool === 'pencil' || state.tool === 'marker' || state.tool === 'pen';
 
@@ -150,6 +170,7 @@ export const AnnotationToolbar: React.FC<AnnotationToolbarProps> = ({
       <button
         className="lp-tool-btn"
         onClick={onClearPage}
+        disabled={!canClear}
         title="Clear spread annotations"
         aria-label="Clear annotations"
       >

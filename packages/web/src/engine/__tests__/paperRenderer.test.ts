@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import { DEFAULT_READER_SETTINGS } from '@localpaper/shared';
-import { resolvePaperColors, mulberry32 } from '../paperRenderer.js';
+import {
+  resolvePaperColors,
+  mulberry32,
+  invertPdfPixelForDarkPaper,
+} from '../paperRenderer.js';
 import { AnnotationHistory } from '../annotationStore.js';
 
 describe('Paper Renderer Helpers', () => {
@@ -34,6 +38,18 @@ describe('Paper Renderer Helpers', () => {
     const a = mulberry32(42);
     const b = mulberry32(42);
     expect([a(), a(), a()]).toEqual([b(), b(), b()]);
+  });
+
+  it('invertPdfPixelForDarkPaper maps white to black, black to ink, and preserves chromatic hue', () => {
+    // Night Slate ink #dedad0 => (222, 218, 208)
+    expect(invertPdfPixelForDarkPaper(255, 255, 255, 222, 218, 208)).toEqual([0, 0, 0]);
+    expect(invertPdfPixelForDarkPaper(0, 0, 0, 222, 218, 208)).toEqual([222, 218, 208]);
+
+    // Chromatic red pixel with white ink: red channel must stay strictly dominant over green & blue
+    const [r, g, b] = invertPdfPixelForDarkPaper(210, 30, 30, 255, 255, 255);
+    expect(r).toBeGreaterThan(g);
+    expect(r).toBeGreaterThan(b);
+    expect(g).toBe(b);
   });
 });
 

@@ -56,4 +56,35 @@ describe('AnnotationToolbar', () => {
     expect(onUndo).toHaveBeenCalledTimes(1);
     expect(screen.getByLabelText('Redo')).toBeDisabled();
   });
+
+  it('switches pencil/pen defaults and swatches to light ink when isDarkPaper is true and disables Clear when canClear is false', () => {
+    const onChange = vi.fn();
+    render(
+      <AnnotationToolbar
+        state={{ ...initial, tool: 'pencil', color: '#e8e4da' }}
+        canUndo={false}
+        canRedo={false}
+        canClear={false}
+        isDarkPaper={true}
+        onChange={onChange}
+        onUndo={vi.fn()}
+        onRedo={vi.fn()}
+        onClearPage={vi.fn()}
+      />
+    );
+
+    expect(screen.getByLabelText('Color #e8e4da')).toBeInTheDocument();
+    expect(screen.getByLabelText('Color #8cc9f5')).toBeInTheDocument();
+    expect(screen.getByLabelText('Clear annotations')).toBeDisabled();
+
+    fireEvent.click(screen.getByLabelText('Pencil'));
+    expect(onChange).toHaveBeenCalledWith(
+      expect.objectContaining({ tool: 'pencil', color: '#e8e4da' })
+    );
+
+    fireEvent.click(screen.getByLabelText('Pen'));
+    expect(onChange).toHaveBeenCalledWith(
+      expect.objectContaining({ tool: 'pen', color: '#8cc9f5' })
+    );
+  });
 });

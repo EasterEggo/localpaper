@@ -205,6 +205,7 @@ export type ContentBlock = z.infer<typeof ContentBlockSchema>;
 export const ChapterSchema = z.object({
   id: z.string(),
   title: z.string(),
+  tocLevel: z.number().int().min(0).max(6).optional(),
   blocks: z.array(ContentBlockSchema),
 });
 export type Chapter = z.infer<typeof ChapterSchema>;

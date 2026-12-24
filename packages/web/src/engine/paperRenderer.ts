@@ -51,6 +51,77 @@ export function resolvePaperColors(settings: ReaderSettings): {
   };
 }
 
+export function invertPdfPixelForDarkPaper(
+  r: number,
+  g: number,
+  b: number,
+  inkR: number,
+  inkG: number,
+  inkB: number
+): [number, number, number] {
+  const maxOrig = Math.max(r, g, b);
+  const minOrig = Math.min(r, g, b);
+  const base = 255 - maxOrig - minOrig;
+  const invR = base + r;
+  const invG = base + g;
+  const invB = base + b;
+  const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
+  return [
+    clamp((invR * inkR) / 255),
+    clamp((invG * inkG) / 255),
+    clamp((invB * inkB) / 255),
+  ];
+}
+
+const invertedPdfCache = new WeakMap<HTMLCanvasElement, Map<string, HTMLCanvasElement>>();
+
+function getInvertedPdfCanvas(
+  source: HTMLCanvasElement,
+  inkHex: string
+): HTMLCanvasElement {
+  let byInk = invertedPdfCache.get(source);
+  const cached = byInk?.get(inkHex);
+  if (cached) return cached;
+
+  const out = document.createElement('canvas');
+  out.width = source.width;
+  out.height = source.height;
+  const ctx = out.getContext('2d');
+  if (!ctx || out.width === 0 || out.height === 0) {
+    return source;
+  }
+  ctx.drawImage(source, 0, 0);
+  const img = ctx.getImageData(0, 0, out.width, out.height);
+  const data = img.data;
+  const ink = hexToRgb(inkHex);
+
+  for (let i = 0; i < data.length; i += 4) {
+    const [nr, ng, nb] = invertPdfPixelForDarkPaper(
+      data[i],
+      data[i + 1],
+      data[i + 2],
+      ink.r,
+      ink.g,
+      ink.b
+    );
+    data[i] = nr;
+    data[i + 1] = ng;
+    data[i + 2] = nb;
+  }
+  ctx.putImageData(img, 0, 0);
+
+  if (!byInk) {
+    byInk = new Map<string, HTMLCanvasElement>();
+    invertedPdfCache.set(source, byInk);
+  }
+  if (byInk.size >= 6) {
+    const oldest = byInk.keys().next().value;
+    if (oldest) byInk.delete(oldest);
+  }
+  byInk.set(inkHex, out);
+  return out;
+}
+
 export interface RenderPageOptions {
   side: 'left' | 'right';
   pageNumber: number;
@@ -60,6 +131,7 @@ export interface RenderPageOptions {
   reverseReflowablePage?: PaginatedPage;
   fixedContentCanvas?: HTMLCanvasElement | HTMLImageElement | null;
   reverseFixedCanvas?: HTMLCanvasElement | HTMLImageElement | null;
+  fixedContentKind?: 'pdf' | 'image';
   strokes: AnnotationStroke[];
   bookTitle?: string;
 }
@@ -136,7 +208,8 @@ export function drawAnnotationStrokes(
   ctx: CanvasRenderingContext2D,
   strokes: AnnotationStroke[],
   width: number,
-  height: number
+  height: number,
+  isDark = false
 ) {
   for (const stroke of strokes) {
     if (stroke.points.length === 0) continue;
@@ -147,8 +220,8 @@ export function drawAnnotationStrokes(
     ctx.fillStyle = stroke.color;
 
     if (stroke.tool === 'marker') {
-      ctx.globalCompositeOperation = 'multiply';
-      ctx.globalAlpha = stroke.opacity;
+      ctx.globalCompositeOperation = isDark ? 'screen' : 'multiply';
+      ctx.globalAlpha = isDark ? stroke.opacity * 0.65 : stroke.opacity;
       ctx.lineWidth = (stroke.width / 768) * width;
     } else if (stroke.tool === 'pencil') {
       ctx.globalAlpha = stroke.opacity * 0.85;
@@ -377,20 +450,58 @@ export function renderBasePageToCanvas(
         weightProps.showThroughOpacity
       );
     } else if (options.reverseFixedCanvas) {
-      ctx.globalAlpha = weightProps.showThroughOpacity;
-      ctx.drawImage(options.reverseFixedCanvas, 0, 0, width, height);
+      const revKind =
+        options.fixedContentKind ??
+        (typeof HTMLCanvasElement !== 'undefined' &&
+        options.reverseFixedCanvas instanceof HTMLCanvasElement
+          ? 'pdf'
+          : 'image');
+      if (
+        isDark &&
+        revKind === 'pdf' &&
+        typeof HTMLCanvasElement !== 'undefined' &&
+        options.reverseFixedCanvas instanceof HTMLCanvasElement
+      ) {
+        const invertedRev = getInvertedPdfCanvas(options.reverseFixedCanvas, inkHex);
+        ctx.globalCompositeOperation = 'screen';
+        ctx.globalAlpha = weightProps.showThroughOpacity * 0.7;
+        ctx.drawImage(invertedRev, 0, 0, width, height);
+      } else {
+        ctx.globalAlpha = weightProps.showThroughOpacity;
+        ctx.drawImage(options.reverseFixedCanvas, 0, 0, width, height);
+      }
     }
     ctx.restore();
   }
 
   // 3. Primary page content
   if (options.fixedContentCanvas) {
+    const kind =
+      options.fixedContentKind ??
+      (typeof HTMLCanvasElement !== 'undefined' &&
+      options.fixedContentCanvas instanceof HTMLCanvasElement
+        ? 'pdf'
+        : 'image');
+    const ageAlpha = 1 - (settings.paperAge / 100) * 0.14;
     ctx.save();
     if (!isDark) {
       ctx.globalCompositeOperation = 'multiply';
+      ctx.globalAlpha = ageAlpha;
+      ctx.drawImage(options.fixedContentCanvas, 0, 0, width, height);
+    } else if (
+      kind === 'pdf' &&
+      typeof HTMLCanvasElement !== 'undefined' &&
+      options.fixedContentCanvas instanceof HTMLCanvasElement
+    ) {
+      const inverted = getInvertedPdfCanvas(options.fixedContentCanvas, inkHex);
+      ctx.globalCompositeOperation = 'screen';
+      ctx.globalAlpha = ageAlpha;
+      ctx.drawImage(inverted, 0, 0, width, height);
+    } else {
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = 0.9 * ageAlpha;
+      ctx.drawImage(options.fixedContentCanvas, 0, 0, width, height);
     }
-    ctx.globalAlpha = 1 - (settings.paperAge / 100) * 0.14;
-    ctx.drawImage(options.fixedContentCanvas, 0, 0, width, height);
     ctx.restore();
   } else if (options.reflowablePage) {
     drawReflowableContent(
@@ -410,14 +521,15 @@ export function renderBasePageToCanvas(
 export function compositePageWithAnnotations(
   targetCanvas: HTMLCanvasElement,
   baseCanvas: HTMLCanvasElement,
-  strokes: AnnotationStroke[]
+  strokes: AnnotationStroke[],
+  isDark = false
 ): void {
   const ctx = targetCanvas.getContext('2d');
   if (!ctx) return;
   ctx.save();
   ctx.globalCompositeOperation = 'source-over';
   ctx.drawImage(baseCanvas, 0, 0);
-  drawAnnotationStrokes(ctx, strokes, targetCanvas.width, targetCanvas.height);
+  drawAnnotationStrokes(ctx, strokes, targetCanvas.width, targetCanvas.height, isDark);
   ctx.restore();
 }
 
@@ -428,5 +540,6 @@ export function renderPageToCanvas(
   renderBasePageToCanvas(canvas, options);
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
-  drawAnnotationStrokes(ctx, options.strokes, canvas.width, canvas.height);
+  const { isDark } = resolvePaperColors(options.settings);
+  drawAnnotationStrokes(ctx, options.strokes, canvas.width, canvas.height, isDark);
 }

@@ -51,6 +51,30 @@ function titleFromFilename(filename: string): string {
   return base.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim() || 'Untitled Book';
 }
 
+function decodeUriSafe(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+export function isMachineTitle(raw: string | undefined): boolean {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return true;
+  if (/^(unknown|untitled)$/i.test(trimmed)) return true;
+  if (/\.(x?html?|xml)$/i.test(trimmed)) return true;
+  if (/^[a-z0-9]+_[a-z0-9_-]+$/i.test(trimmed)) return true;
+  if (
+    /^(ebook|part|ch|chap|sec|section|page|file|index|split|calibre|toc|html|xhtml)[_-]?\d+([_-][a-z0-9]+)*$/i.test(
+      trimmed
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function estimatePageCount(chapters: Chapter[]): number {
   const totalChars = chapters.reduce(
     (sum, ch) =>
@@ -247,8 +271,10 @@ async function parseEpub(buffer: Buffer, filename: string): Promise<ParsedBookRe
   };
 
   const resolveHref = (href: string) => {
-    const clean = decodeURIComponent(href.split('#')[0]).replace(/^\.\//, '');
-    return path.posix.normalize(opfDir === '.' ? clean : path.posix.join(opfDir, clean));
+    const clean = decodeUriSafe(href.split('#')[0]).replace(/^(?:\.\/)+|^\/+/, '');
+    return path.posix
+      .normalize(opfDir === '.' ? clean : path.posix.join(opfDir, clean))
+      .replace(/^(?:\.\/)+|^\/+/, '');
   };
 
   const title =
@@ -269,23 +295,59 @@ async function parseEpub(buffer: Buffer, filename: string): Promise<ParsedBookRe
     }
   });
 
-  // Build TOC lookup from EPUB3 nav document and/or EPUB2 toc.ncx
-  const tocByFile = new Map<string, string>();
-  const tocByAnchor = new Map<string, string>();
+  // Build hierarchical TOC lookup from EPUB3 nav (preferred) or EPUB2 toc.ncx fallback
+  interface TocEntry {
+    file: string;
+    anchor?: string;
+    label: string;
+    depth: number;
+  }
 
-  const registerTocLink = (baseDir: string, rawHref: string | undefined, rawLabel: string) => {
+  const tocEntries: TocEntry[] = [];
+  const tocByFile = new Map<string, TocEntry[]>();
+  const tocByAnchor = new Map<string, TocEntry>();
+  const seenTocKeys = new Set<string>();
+
+  const registerTocEntry = (
+    baseDir: string,
+    rawHref: string | undefined,
+    rawLabel: string,
+    depth: number
+  ) => {
     const label = rawLabel.replace(/\s+/g, ' ').trim();
     if (!rawHref || !label) return;
     const [filePart, fragPart] = rawHref.split('#');
-    const decodedFile = decodeURIComponent(filePart || '').replace(/^\.\//, '');
+    const decodedFile = decodeUriSafe(filePart || '').replace(/^(?:\.\/)+|^\/+/, '');
+    if (!decodedFile) return;
     const fullFile = (
-      baseDir === '.' ? decodedFile : path.posix.normalize(path.posix.join(baseDir, decodedFile))
-    ).toLowerCase();
-    if (fragPart) {
-      tocByAnchor.set(`${fullFile}#${decodeURIComponent(fragPart)}`, label);
-    }
-    if (!tocByFile.has(fullFile)) {
-      tocByFile.set(fullFile, label);
+      baseDir === '.'
+        ? path.posix.normalize(decodedFile)
+        : path.posix.normalize(path.posix.join(baseDir, decodedFile))
+    )
+      .replace(/^(?:\.\/)+|^\/+/, '')
+      .toLowerCase();
+    const anchor = fragPart ? decodeUriSafe(fragPart) : undefined;
+    const dedupeKey = `${fullFile}#${anchor ?? ''}::${label}`;
+    if (seenTocKeys.has(dedupeKey)) return;
+    seenTocKeys.add(dedupeKey);
+
+    const entry: TocEntry = {
+      file: fullFile,
+      anchor,
+      label,
+      depth: Math.max(0, Math.min(6, depth)),
+    };
+    tocEntries.push(entry);
+
+    const list = tocByFile.get(fullFile) ?? [];
+    list.push(entry);
+    tocByFile.set(fullFile, list);
+
+    if (anchor) {
+      const anchorKey = `${fullFile}#${anchor}`;
+      if (!tocByAnchor.has(anchorKey)) {
+        tocByAnchor.set(anchorKey, entry);
+      }
     }
   };
 
@@ -299,46 +361,91 @@ async function parseEpub(buffer: Buffer, filename: string): Promise<ParsedBookRe
         const navHtml = await navEntry.async('string');
         const $nav = cheerio.load(navHtml);
         const navDir = path.posix.dirname(navHref);
-        const tocNav = $nav('nav[epub\\:type*="toc"], nav[role="doc-toc"], nav').first();
-        tocNav.find('a[href]').each((_, a) => {
-          registerTocLink(navDir, $nav(a).attr('href'), $nav(a).text());
-        });
+        const allNavs = $nav('nav');
+        let tocNav = allNavs
+          .filter((_, el) => {
+            const epubType = ($nav(el).attr('epub:type') || '').toLowerCase();
+            const role = ($nav(el).attr('role') || '').toLowerCase();
+            return epubType.includes('toc') || role === 'doc-toc';
+          })
+          .first();
+        if (!tocNav.length) {
+          tocNav = allNavs.first();
+        }
+        if (tocNav.length) {
+          const walkList = ($list: cheerio.Cheerio<any>, depth: number) => {
+            $list.children('li').each((_, li) => {
+              const $li = $nav(li);
+              const $link = $li
+                .find('a[href]')
+                .filter((__, a) => $nav(a).closest('li').is(li))
+                .first();
+              if ($link.length) {
+                registerTocEntry(navDir, $link.attr('href'), $link.text(), depth);
+              }
+              $li.children('ol, ul').each((__, subList) => {
+                walkList($nav(subList), depth + 1);
+              });
+            });
+          };
+          const rootLists = tocNav.children('ol, ul');
+          if (rootLists.length) {
+            rootLists.each((_, ol) => walkList($nav(ol), 0));
+          } else {
+            const firstList = tocNav.find('ol, ul').first();
+            if (firstList.length) walkList(firstList, 0);
+          }
+        }
       }
       break;
     }
   }
 
-  // 2) EPUB2 toc.ncx
-  let ncxItem = Array.from(manifest.values()).find(
-    (m) => m.mediaType === 'application/x-dtbncx+xml' || m.href.toLowerCase().endsWith('.ncx')
-  );
-  if (!ncxItem) {
-    const tocId = $opf('spine').attr('toc');
-    if (tocId) ncxItem = manifest.get(tocId);
-  }
-  if (ncxItem) {
-    const ncxFull = resolveHref(ncxItem.href);
-    const ncxEntry = findZipFile(ncxFull);
-    if (ncxEntry) {
-      const ncxXml = await ncxEntry.async('string');
-      const $ncx = cheerio.load(ncxXml, { xmlMode: true });
-      const ncxDir = path.posix.dirname(ncxFull);
-      $ncx('*').each((_, el) => {
-        if (el.type !== 'tag') return;
-        const local = (el.tagName || '').split(':').pop()?.toLowerCase();
-        if (local !== 'navpoint') return;
-        let label = '';
-        let src: string | undefined;
-        $ncx(el)
-          .children()
-          .each((__, child) => {
-            if (child.type !== 'tag') return;
-            const cLocal = (child.tagName || '').split(':').pop()?.toLowerCase();
-            if (cLocal === 'navlabel') label = $ncx(child).text();
-            if (cLocal === 'content') src = $ncx(child).attr('src');
-          });
-        registerTocLink(ncxDir, src, label);
-      });
+  // 2) EPUB2 toc.ncx fallback (only when EPUB3 nav is absent or yielded zero entries)
+  if (tocEntries.length === 0) {
+    let ncxItem = Array.from(manifest.values()).find(
+      (m) => m.mediaType === 'application/x-dtbncx+xml' || m.href.toLowerCase().endsWith('.ncx')
+    );
+    if (!ncxItem) {
+      const tocId = $opf('spine').attr('toc');
+      if (tocId) ncxItem = manifest.get(tocId);
+    }
+    if (ncxItem) {
+      const ncxFull = resolveHref(ncxItem.href);
+      const ncxEntry = findZipFile(ncxFull);
+      if (ncxEntry) {
+        const ncxXml = await ncxEntry.async('string');
+        const $ncx = cheerio.load(ncxXml, { xmlMode: true });
+        const ncxDir = path.posix.dirname(ncxFull);
+        const navMaps = $ncx('*').filter((_, el) => {
+          if (el.type !== 'tag') return false;
+          return (el.tagName || '').split(':').pop()?.toLowerCase() === 'navmap';
+        });
+        const walkNavPoints = (containerEl: any, depth: number) => {
+          $ncx(containerEl)
+            .children()
+            .each((_, child) => {
+              if (child.type !== 'tag') return;
+              const local = (child.tagName || '').split(':').pop()?.toLowerCase();
+              if (local !== 'navpoint') return;
+              let label = '';
+              let src: string | undefined;
+              $ncx(child)
+                .children()
+                .each((__, sub) => {
+                  if (sub.type !== 'tag') return;
+                  const sLocal = (sub.tagName || '').split(':').pop()?.toLowerCase();
+                  if (sLocal === 'navlabel') label = $ncx(sub).text();
+                  if (sLocal === 'content') src = $ncx(sub).attr('src');
+                });
+              registerTocEntry(ncxDir, src, label, depth);
+              walkNavPoints(child, depth + 1);
+            });
+        };
+        if (navMaps.length) {
+          navMaps.each((_, nm) => walkNavPoints(nm, 0));
+        }
+      }
     }
   }
 
@@ -389,7 +496,35 @@ async function parseEpub(buffer: Buffer, filename: string): Promise<ParsedBookRe
     if (!entry) continue;
     const xhtml = await entry.async('string');
     const { title: chTitle, blocks } = htmlToBlocks(xhtml);
-    if (blocks.length === 0) continue;
+    const fileTocEntries = tocByFile.get(resolvedLower) ?? [];
+    const primaryTocEntry =
+      fileTocEntries[0] ??
+      Array.from(tocByAnchor.entries()).find(([k]) => k.startsWith(`${resolvedLower}#`))?.[1];
+
+    if (blocks.length === 0) {
+      if (primaryTocEntry) {
+        const entryIdx = tocEntries.indexOf(primaryTocEntry);
+        const nextEntry = entryIdx >= 0 ? tocEntries[entryIdx + 1] : undefined;
+        const hasDeeperChild = Boolean(nextEntry && nextEntry.depth > primaryTocEntry.depth);
+        const isStandaloneCover =
+          primaryTocEntry.label.trim().toLowerCase() === 'cover' && !hasDeeperChild;
+        if (!isStandaloneCover) {
+          chapters.push({
+            id: `ch-${chapters.length + 1}`,
+            title: primaryTocEntry.label,
+            tocLevel: primaryTocEntry.depth,
+            blocks: [
+              {
+                type: 'heading',
+                level: Math.min(6, primaryTocEntry.depth + 1),
+                text: primaryTocEntry.label,
+              },
+            ],
+          });
+        }
+      }
+      continue;
+    }
 
     // If a single spine file contains multiple top-level headings (h1/h2), split into chapters
     const h1Indices = blocks
@@ -409,9 +544,11 @@ async function parseEpub(buffer: Buffer, filename: string): Promise<ParsedBookRe
     if (splitIndices.length >= 2) {
       if (splitIndices[0] > 0) {
         const preBlocks = blocks.slice(0, splitIndices[0]);
+        const safeDocTitle = chTitle && !isMachineTitle(chTitle) ? chTitle : undefined;
         chapters.push({
           id: `ch-${chapters.length + 1}`,
-          title: tocByFile.get(resolvedLower) || chTitle || title,
+          title: primaryTocEntry?.label || safeDocTitle || title,
+          ...(primaryTocEntry ? { tocLevel: primaryTocEntry.depth } : {}),
           blocks: preBlocks,
         });
       }
@@ -424,9 +561,20 @@ async function parseEpub(buffer: Buffer, filename: string): Promise<ParsedBookRe
           heading && heading.type === 'heading'
             ? heading.text
             : `Chapter ${chapters.length + 1}`;
+        const matchedToc =
+          fileTocEntries.find((e) => e.label.toLowerCase() === sliceTitle.toLowerCase()) ??
+          (fileTocEntries.length === splitIndices.length ? fileTocEntries[s] : undefined);
+        const derivedTocLevel = matchedToc
+          ? matchedToc.depth
+          : heading && heading.type === 'heading'
+            ? Math.max(0, Math.min(6, heading.level - 1))
+            : primaryTocEntry
+              ? Math.min(6, primaryTocEntry.depth + 1)
+              : undefined;
         chapters.push({
           id: `ch-${chapters.length + 1}`,
-          title: sliceTitle,
+          title: matchedToc?.label || sliceTitle,
+          ...(derivedTocLevel !== undefined ? { tocLevel: derivedTocLevel } : {}),
           blocks: slice,
         });
       }
@@ -434,18 +582,20 @@ async function parseEpub(buffer: Buffer, filename: string): Promise<ParsedBookRe
     }
 
     const heading = blocks.find((b) => b.type === 'heading');
-    const tocLabel =
-      tocByFile.get(resolvedLower) ||
-      Array.from(tocByAnchor.entries()).find(([k]) => k.startsWith(`${resolvedLower}#`))?.[1];
+    const shortParagraph = blocks.find(
+      (b) => b.type === 'paragraph' && b.text.length <= 80
+    );
     const resolvedChapterTitle =
-      tocLabel ||
+      primaryTocEntry?.label ||
       (heading && 'text' in heading ? heading.text : undefined) ||
-      (chTitle && chTitle.toLowerCase() !== 'unknown' ? chTitle : undefined) ||
+      (chTitle && !isMachineTitle(chTitle) ? chTitle : undefined) ||
+      (shortParagraph && 'text' in shortParagraph ? shortParagraph.text : undefined) ||
       `Chapter ${chapters.length + 1}`;
 
     chapters.push({
       id: `ch-${chapters.length + 1}`,
       title: resolvedChapterTitle,
+      ...(primaryTocEntry ? { tocLevel: primaryTocEntry.depth } : {}),
       blocks,
     });
   }

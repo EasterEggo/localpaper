@@ -30,14 +30,14 @@ export interface PaginateOptions {
 export function resolveCssFontFamily(family: FontFamily): string {
   switch (family) {
     case 'garamond':
-      return '"Cormorant Garamond", Georgia, serif';
+      return '"Cormorant Garamond", Garamond, "Baskerville", "Times New Roman", Georgia, serif';
     case 'sans':
-      return '"Inter", system-ui, sans-serif';
+      return '"Inter", system-ui, -apple-system, "Segoe UI", "DejaVu Sans", sans-serif';
     case 'mono':
-      return '"JetBrains Mono", ui-monospace, monospace';
+      return '"JetBrains Mono", "DejaVu Sans Mono", ui-monospace, monospace';
     case 'serif':
     default:
-      return '"Crimson Pro", Georgia, serif';
+      return '"Crimson Pro", "Palatino Linotype", "Book Antiqua", Palatino, "DejaVu Serif", Georgia, serif';
   }
 }
 

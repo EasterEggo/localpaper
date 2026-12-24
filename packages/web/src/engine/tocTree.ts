@@ -9,6 +9,9 @@ export interface TocNode {
 }
 
 function getChapterLevel(chapter: Chapter): number {
+  if (chapter.tocLevel !== undefined) {
+    return chapter.tocLevel;
+  }
   const firstHeading = chapter.blocks.find((b) => b.type === 'heading');
   if (firstHeading && firstHeading.type === 'heading') {
     return firstHeading.level;
@@ -69,4 +72,27 @@ export function countTocNodes(nodes: TocNode[]): number {
     count += 1 + countTocNodes(n.children);
   }
   return count;
+}
+
+export function findActiveTocPath(
+  nodes: TocNode[],
+  currentPage: number
+): { activeId: string | null; ancestorIds: string[] } {
+  let activeId: string | null = null;
+  let ancestorIds: string[] = [];
+
+  const dfs = (list: TocNode[], ancestors: string[]) => {
+    for (const node of list) {
+      if (node.pageNumber <= currentPage) {
+        activeId = node.id;
+        ancestorIds = ancestors;
+      }
+      if (node.children.length > 0) {
+        dfs(node.children, [...ancestors, node.id]);
+      }
+    }
+  };
+
+  dfs(nodes, []);
+  return { activeId, ancestorIds };
 }

@@ -4,6 +4,7 @@ import type { BookMetadata } from '@localpaper/shared';
 export interface BookshelfCallbacks {
   onSelectBook: (book: BookMetadata) => void;
   onHoverBook: (book: BookMetadata | null) => void;
+  onContextMenuBook?: (book: BookMetadata | null) => void;
 }
 
 interface BookMeshEntry {
@@ -91,6 +92,9 @@ export class BookshelfScene {
   private animId = 0;
   private panX = 0;
   private targetPanX = 0;
+  private maxPanX = 3.5;
+  private staticGeometries: THREE.BufferGeometry[] = [];
+  private staticMaterials: THREE.Material[] = [];
 
   constructor(container: HTMLElement, callbacks: BookshelfCallbacks) {
     this.container = container;
@@ -151,6 +155,8 @@ export class BookshelfScene {
       roughness: 0.72,
       metalness: 0.05,
     });
+    this.staticGeometries.push(backGeo, plankGeo);
+    this.staticMaterials.push(backMat, plankMat);
     const plank = new THREE.Mesh(plankGeo, plankMat);
     plank.position.set(0, -1.25, -0.05);
     plank.receiveShadow = true;
@@ -167,13 +173,37 @@ export class BookshelfScene {
     this.animate();
   }
 
+  private disposeEntry(entry: BookMeshEntry): void {
+    const disposedMats = new Set<THREE.Material>();
+    for (const child of entry.group.children) {
+      if (child instanceof THREE.Mesh) {
+        child.geometry.dispose();
+        const mats = Array.isArray(child.material) ? child.material : [child.material];
+        for (const mat of mats) {
+          if (disposedMats.has(mat)) continue;
+          disposedMats.add(mat);
+          if (mat instanceof THREE.MeshStandardMaterial && mat.map) {
+            mat.map.dispose();
+          }
+          mat.dispose();
+        }
+      }
+    }
+  }
+
   public setBooks(books: BookMetadata[]): void {
-    // Clear existing book meshes
+    // Clear and dispose existing book meshes & textures
     for (const entry of this.entries) {
+      this.disposeEntry(entry);
       this.shelfGroup.remove(entry.group);
     }
     this.entries = [];
-    this.hovered = null;
+    if (this.hovered !== null) {
+      this.hovered = null;
+      this.callbacks.onHoverBook(null);
+    } else {
+      this.callbacks.onHoverBook(null);
+    }
 
     let cursorX = 0;
     const bookWidths: number[] = [];
@@ -185,6 +215,9 @@ export class BookshelfScene {
     }
 
     const totalWidth = Math.max(0, cursorX - 0.05);
+    this.maxPanX = Math.max(3.5, totalWidth / 2 - 1.5);
+    this.targetPanX = Math.max(-this.maxPanX, Math.min(this.maxPanX, this.targetPanX));
+    this.panX = Math.max(-this.maxPanX, Math.min(this.maxPanX, this.panX));
     let x = -totalWidth / 2;
 
     books.forEach((book, idx) => {
@@ -241,17 +274,22 @@ export class BookshelfScene {
     });
   }
 
-  private handlePointerMove = (ev: PointerEvent) => {
+  private pickEntryAtClientPos(clientX: number, clientY: number): BookMeshEntry | null {
     const rect = this.renderer.domElement.getBoundingClientRect();
-    this.pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
-    this.pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    this.pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
 
     this.raycaster.setFromCamera(this.pointer, this.camera);
     const meshes = this.entries.map((e) => e.group.children[0]);
     const hits = this.raycaster.intersectObjects(meshes);
 
     const hitId = hits.length > 0 ? (hits[0].object.userData.bookId as string) : null;
-    const found = this.entries.find((e) => e.book.id === hitId) ?? null;
+    return this.entries.find((e) => e.book.id === hitId) ?? null;
+  }
+
+  private handlePointerMove = (ev: PointerEvent) => {
+    const found = this.pickEntryAtClientPos(ev.clientX, ev.clientY);
 
     if (found !== this.hovered) {
       this.hovered = found;
@@ -266,15 +304,31 @@ export class BookshelfScene {
     }
   };
 
-  private handleClick = () => {
-    if (this.hovered) {
-      this.callbacks.onSelectBook(this.hovered.book);
+  private handleClick = (ev: MouseEvent) => {
+    const found = this.pickEntryAtClientPos(ev.clientX, ev.clientY);
+    if (found) {
+      this.callbacks.onSelectBook(found.book);
     }
   };
 
+  private handleContextMenu = (ev: MouseEvent) => {
+    const found = this.pickEntryAtClientPos(ev.clientX, ev.clientY);
+    if (found) {
+      ev.preventDefault();
+      this.callbacks.onContextMenuBook?.(found.book);
+    }
+  };
+
+  public panBy(deltaX: number): void {
+    this.targetPanX = Math.max(-this.maxPanX, Math.min(this.maxPanX, this.targetPanX + deltaX));
+  }
+
   private handleWheel = (ev: WheelEvent) => {
     const delta = Math.abs(ev.deltaX) > Math.abs(ev.deltaY) ? ev.deltaX : ev.deltaY;
-    this.targetPanX = Math.max(-5, Math.min(5, this.targetPanX - delta * 0.004));
+    this.targetPanX = Math.max(
+      -this.maxPanX,
+      Math.min(this.maxPanX, this.targetPanX - delta * 0.004)
+    );
   };
 
   private handleResize = () => {
@@ -289,6 +343,7 @@ export class BookshelfScene {
     const dom = this.renderer.domElement;
     dom.addEventListener('pointermove', this.handlePointerMove);
     dom.addEventListener('click', this.handleClick);
+    dom.addEventListener('contextmenu', this.handleContextMenu);
     dom.addEventListener('wheel', this.handleWheel, { passive: true });
     window.addEventListener('resize', this.handleResize);
   }
@@ -311,8 +366,16 @@ export class BookshelfScene {
     const dom = this.renderer.domElement;
     dom.removeEventListener('pointermove', this.handlePointerMove);
     dom.removeEventListener('click', this.handleClick);
+    dom.removeEventListener('contextmenu', this.handleContextMenu);
     dom.removeEventListener('wheel', this.handleWheel);
     window.removeEventListener('resize', this.handleResize);
+    for (const entry of this.entries) {
+      this.disposeEntry(entry);
+      this.shelfGroup.remove(entry.group);
+    }
+    this.entries = [];
+    for (const geo of this.staticGeometries) geo.dispose();
+    for (const mat of this.staticMaterials) mat.dispose();
     this.renderer.dispose();
     dom.remove();
   }

@@ -26,6 +26,7 @@ import {
   compositePageWithAnnotations,
   extractReflowableTextLines,
   renderBasePageToCanvas,
+  resolvePaperColors,
 } from '../engine/paperRenderer.js';
 import { PdfPageProvider, type PdfOutlineItem } from '../engine/pdfRenderer.js';
 import { buildTocTree, countTocNodes, type TocNode } from '../engine/tocTree.js';
@@ -50,6 +51,14 @@ function makeOffscreenCanvas(): HTMLCanvasElement {
   c.width = CANVAS_W;
   c.height = CANVAS_H;
   return c;
+}
+
+function clampOddPage(page: number, total: number): number {
+  const safeTotal = Math.max(1, total);
+  const maxOdd = safeTotal % 2 === 0 ? Math.max(1, safeTotal - 1) : safeTotal;
+  const raw = Math.max(1, Math.floor(page));
+  const odd = raw % 2 === 0 ? Math.max(1, raw - 1) : raw;
+  return Math.min(maxOdd, odd);
 }
 
 export const ReaderView: React.FC<ReaderViewProps> = ({
@@ -77,13 +86,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [chapters, setChapters] = useState<Chapter[]>([]);
   const [pdfOutline, setPdfOutline] = useState<PdfOutlineItem[]>([]);
   const [pages, setPages] = useState<PaginatedPage[]>([]);
-  const [totalPages, setTotalPages] = useState<number>(Math.max(2, book.pageCount));
-  const [leftPage, setLeftPage] = useState<number>(
-    book.currentPage % 2 === 0 ? Math.max(1, book.currentPage - 1) : Math.max(1, book.currentPage)
+  const [totalPages, setTotalPages] = useState<number>(Math.max(1, book.pageCount));
+  const [leftPage, setLeftPage] = useState<number>(() =>
+    clampOddPage(book.currentPage, Math.max(1, book.pageCount))
   );
   const [loading, setLoading] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [tocOpen, setTocOpen] = useState(false);
+  const [confirmClearSpread, setConfirmClearSpread] = useState(false);
+
+  const { isDark: isDarkPaper } = useMemo(() => resolvePaperColors(settings), [settings]);
 
   const [toolState, setToolState] = useState<ToolState>({
     tool: 'read',
@@ -168,6 +180,78 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     [book.id, getHistory]
   );
 
+  const progressTimerRef = useRef<number | null>(null);
+  const pendingProgressRef = useRef<number | null>(null);
+
+  const scheduleProgressSave = useCallback(
+    (page: number) => {
+      pendingProgressRef.current = page;
+      if (progressTimerRef.current !== null) {
+        window.clearTimeout(progressTimerRef.current);
+      }
+      progressTimerRef.current = window.setTimeout(() => {
+        progressTimerRef.current = null;
+        const target = pendingProgressRef.current;
+        pendingProgressRef.current = null;
+        if (target !== null) {
+          saveBookProgress(book.id, target).catch(() => {});
+        }
+      }, 250);
+    },
+    [book.id]
+  );
+
+  const flushPendingProgress = useCallback(async () => {
+    if (progressTimerRef.current !== null) {
+      window.clearTimeout(progressTimerRef.current);
+      progressTimerRef.current = null;
+    }
+    const target = pendingProgressRef.current;
+    pendingProgressRef.current = null;
+    if (target !== null) {
+      await saveBookProgress(book.id, target).catch(() => {});
+    }
+  }, [book.id]);
+
+  useEffect(() => {
+    return () => {
+      if (progressTimerRef.current !== null) {
+        window.clearTimeout(progressTimerRef.current);
+        progressTimerRef.current = null;
+      }
+      const target = pendingProgressRef.current;
+      pendingProgressRef.current = null;
+      if (target !== null) {
+        saveBookProgress(book.id, target).catch(() => {});
+      }
+    };
+  }, [book.id]);
+
+  const handleBack = useCallback(async () => {
+    await flushPendingProgress();
+    onBack();
+  }, [flushPendingProgress, onBack]);
+
+  // Swap default pencil/pen ink cleanly when paper light/dark mode changes
+  useEffect(() => {
+    setToolState((prev) => {
+      if (isDarkPaper) {
+        if (prev.color === '#2b2a29') return { ...prev, color: '#e8e4da' };
+        if (prev.color === '#1e325c') return { ...prev, color: '#8cc9f5' };
+      } else {
+        if (prev.color === '#e8e4da') return { ...prev, color: '#2b2a29' };
+        if (prev.color === '#8cc9f5' && prev.tool !== 'marker') {
+          return { ...prev, color: '#1e325c' };
+        }
+      }
+      return prev;
+    });
+  }, [isDarkPaper]);
+
+  useEffect(() => {
+    setConfirmClearSpread(false);
+  }, [leftPage]);
+
   // Load book content, PDF outlines, & annotations
   useEffect(() => {
     let cancelled = false;
@@ -189,14 +273,26 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         const count = await provider.load(`/api/books/${book.id}/content`);
         const outline = await provider.getOutline().catch(() => []);
         if (!cancelled) {
-          setTotalPages(Math.max(1, count));
+          const nextTotal = Math.max(1, count);
+          setTotalPages(nextTotal);
+          const clamped = clampOddPage(leftPageRef.current, nextTotal);
+          if (clamped !== leftPageRef.current) {
+            setLeftPage(clamped);
+            saveBookProgress(book.id, clamped).catch(() => {});
+          }
           setPdfOutline(outline);
           setLoading(false);
         }
       } else if (book.format === 'cbz') {
         const manifest = await fetchCbzManifest(book.id);
         if (!cancelled) {
-          setTotalPages(Math.max(1, manifest.length));
+          const nextTotal = Math.max(1, manifest.length);
+          setTotalPages(nextTotal);
+          const clamped = clampOddPage(leftPageRef.current, nextTotal);
+          if (clamped !== leftPageRef.current) {
+            setLeftPage(clamped);
+            saveBookProgress(book.id, clamped).catch(() => {});
+          }
           setLoading(false);
         }
       } else {
@@ -234,9 +330,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           }
         : undefined,
     });
+    const nextTotal = Math.max(1, paginated.length);
     setPages(paginated);
-    setTotalPages(Math.max(1, paginated.length));
-  }, [chapters, book.layoutType, settings.fontSize, settings.fontFamily]);
+    setTotalPages(nextTotal);
+    const clamped = clampOddPage(leftPageRef.current, nextTotal);
+    if (clamped !== leftPageRef.current) {
+      skipNextSpreadRenderRef.current = false;
+      setLeftPage(clamped);
+      saveBookProgress(book.id, clamped).catch(() => {});
+    }
+  }, [book.id, chapters, book.layoutType, settings.fontSize, settings.fontFamily]);
 
   // Unified hierarchical TOC tree for both reflowable books and PDFs
   const tocNodes: TocNode[] = useMemo(() => {
@@ -281,7 +384,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       const pageNum = side === 'left' ? leftPageRef.current : leftPageRef.current + 1;
       const target = side === 'left' ? canvases.left : canvases.right;
       const base = side === 'left' ? canvases.baseLeft : canvases.baseRight;
-      compositePageWithAnnotations(target, base, getStrokesWithActive(pageNum));
+      const { isDark } = resolvePaperColors(settingsRef.current);
+      compositePageWithAnnotations(target, base, getStrokesWithActive(pageNum), isDark);
       sceneRef.current?.markSideTextureDirty(side);
     },
     [getStrokesWithActive]
@@ -295,6 +399,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     const lp = leftPageRef.current;
     const rp = lp + 1;
     const curSettings = settingsRef.current;
+    const { isDark } = resolvePaperColors(curSettings);
+    const fixedKind: 'pdf' | 'image' = book.format === 'pdf' ? 'pdf' : 'image';
     const tot = totalPagesRef.current;
     const allPages = pagesRef.current;
     const reflow = (p: number) => (p >= 1 && p <= allPages.length ? allPages[p - 1] : undefined);
@@ -318,6 +424,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       reverseReflowablePage: reflow(lp - 1),
       fixedContentCanvas: fixedLeft,
       reverseFixedCanvas: fixedPrevRight,
+      fixedContentKind: fixedKind,
       bookTitle: book.title,
     });
 
@@ -330,11 +437,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       reverseReflowablePage: reflow(rp + 1),
       fixedContentCanvas: fixedRight,
       reverseFixedCanvas: fixedNextLeft,
+      fixedContentKind: fixedKind,
       bookTitle: book.title,
     });
 
-    compositePageWithAnnotations(canvases.left, canvases.baseLeft, getStrokesWithActive(lp));
-    compositePageWithAnnotations(canvases.right, canvases.baseRight, getStrokesWithActive(rp));
+    compositePageWithAnnotations(canvases.left, canvases.baseLeft, getStrokesWithActive(lp), isDark);
+    compositePageWithAnnotations(
+      canvases.right,
+      canvases.baseRight,
+      getStrokesWithActive(rp),
+      isDark
+    );
 
     sceneRef.current?.setBookMeta(book.coverColor, tot, lp);
     sceneRef.current?.markTexturesDirty();
@@ -358,6 +471,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       const lp = leftPageRef.current;
       const rp = lp + 1;
       const curSettings = settingsRef.current;
+      const { isDark } = resolvePaperColors(curSettings);
+      const fixedKind: 'pdf' | 'image' = book.format === 'pdf' ? 'pdf' : 'image';
       const tot = totalPagesRef.current;
       const allPages = pagesRef.current;
       const reflow = (p: number) => (p >= 1 && p <= allPages.length ? allPages[p - 1] : undefined);
@@ -383,12 +498,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           reflowablePage: reflow(nextLp),
           reverseReflowablePage: reflow(rp),
           fixedContentCanvas: fixedNextLeft,
+          fixedContentKind: fixedKind,
           bookTitle: book.title,
         });
         compositePageWithAnnotations(
           canvases.turnBack,
           canvases.turnBaseBack,
-          getStrokesWithActive(nextLp)
+          getStrokesWithActive(nextLp),
+          isDark
         );
 
         // Reveal upcoming right page underneath
@@ -400,12 +517,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           reflowablePage: reflow(nextRp),
           reverseReflowablePage: reflow(nextRp + 1),
           fixedContentCanvas: fixedNextRight,
+          fixedContentKind: fixedKind,
           bookTitle: book.title,
         });
         compositePageWithAnnotations(
           canvases.right,
           canvases.baseRight,
-          getStrokesWithActive(nextRp)
+          getStrokesWithActive(nextRp),
+          isDark
         );
       } else {
         const prevLp = Math.max(1, lp - 2);
@@ -428,12 +547,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           reflowablePage: reflow(prevRp),
           reverseReflowablePage: reflow(lp),
           fixedContentCanvas: fixedPrevRight,
+          fixedContentKind: fixedKind,
           bookTitle: book.title,
         });
         compositePageWithAnnotations(
           canvases.turnFront,
           canvases.turnBaseFront,
-          getStrokesWithActive(prevRp)
+          getStrokesWithActive(prevRp),
+          isDark
         );
 
         // Reveal previous left page underneath
@@ -445,18 +566,20 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           reflowablePage: reflow(prevLp),
           reverseReflowablePage: reflow(prevLp - 1),
           fixedContentCanvas: fixedPrevLeft,
+          fixedContentKind: fixedKind,
           bookTitle: book.title,
         });
         compositePageWithAnnotations(
           canvases.left,
           canvases.baseLeft,
-          getStrokesWithActive(prevLp)
+          getStrokesWithActive(prevLp),
+          isDark
         );
       }
 
       sceneRef.current?.markTexturesDirty();
     },
-    [book.layoutType, book.title, getStrokesWithActive, loadFixedPage]
+    [book.format, book.layoutType, book.title, getStrokesWithActive, loadFixedPage]
   );
 
   const prepareTurnRef = useRef(prepareTurnBuffers);
@@ -661,6 +784,19 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   // Keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (confirmClearSpread) {
+          setConfirmClearSpread(false);
+        } else if (settingsOpen) {
+          setSettingsOpen(false);
+        } else if (tocOpen) {
+          setTocOpen(false);
+        } else {
+          void handleBack();
+        }
+        return;
+      }
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (e.key === 'ArrowRight' || e.key === ' ') {
         e.preventDefault();
@@ -720,24 +856,32 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     recompositeSide('right');
   };
 
-  const canUndo = getHistory(leftPage).canUndo || getHistory(leftPage + 1).canUndo;
-  const canRedo = getHistory(leftPage).canRedo || getHistory(leftPage + 1).canRedo;
+  const maxOddPage =
+    totalPages % 2 === 0 ? Math.max(1, totalPages - 1) : Math.max(1, totalPages);
+  const displayLeft = Math.min(leftPage, maxOddPage);
+  const displayRight = Math.min(totalPages, displayLeft + 1);
+
+  const canUndo = getHistory(displayLeft).canUndo || getHistory(displayLeft + 1).canUndo;
+  const canRedo = getHistory(displayLeft).canRedo || getHistory(displayLeft + 1).canRedo;
+  const hasSpreadAnnotations =
+    getHistory(displayLeft).current.length > 0 ||
+    getHistory(displayLeft + 1).current.length > 0;
 
   return (
-    <div className="lp-reader-shell">
+    <div className={`lp-reader-shell ${settingsOpen ? 'drawer-open' : ''}`}>
       <div className="lp-canvas-stage" ref={mountRef} />
 
       {/* Auto-hiding Top HUD */}
       <div className={`lp-top-hover-zone ${tocOpen || settingsOpen ? 'pinned' : ''}`}>
         <header className="lp-reader-top">
-          <button className="lp-glass-btn" onClick={onBack}>
+          <button className="lp-glass-btn" onClick={() => void handleBack()}>
             <ArrowLeft size={16} />
             <span>Library</span>
           </button>
 
           <div className="lp-book-title-pill">
             <span className="lp-book-title-text">{book.title}</span>
-            {book.author && <span className="lp-book-author-text">· {book.author}</span>}
+            {book.author && <span className="lp-book-author-text"> · {book.author}</span>}
           </div>
 
           <div className="lp-top-actions">
@@ -768,21 +912,50 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         state={toolState}
         canUndo={canUndo}
         canRedo={canRedo}
+        canClear={hasSpreadAnnotations}
+        isDarkPaper={isDarkPaper}
         onChange={setToolState}
         onUndo={handleUndo}
         onRedo={handleRedo}
-        onClearPage={handleClearSpread}
+        onClearPage={() => {
+          if (hasSpreadAnnotations) setConfirmClearSpread(true);
+        }}
       />
+
+      {confirmClearSpread && (
+        <div
+          className="lp-confirm-pill"
+          role="alertdialog"
+          aria-label="Confirm clear annotations"
+        >
+          <span>Clear annotations on this spread?</span>
+          <button
+            type="button"
+            className="lp-confirm-btn danger"
+            onClick={() => {
+              setConfirmClearSpread(false);
+              handleClearSpread();
+            }}
+          >
+            Clear
+          </button>
+          <button
+            type="button"
+            className="lp-confirm-btn"
+            onClick={() => setConfirmClearSpread(false)}
+          >
+            Cancel
+          </button>
+        </div>
+      )}
 
       {/* Hierarchical Chapter TOC Popover (subchapters hidden in collapsible dropdowns) */}
       {tocOpen && tocNodes.length > 0 && (
         <TocPopover
           nodes={tocNodes}
+          currentPage={displayLeft}
           onNavigate={(pageNumber) => {
-            const odd =
-              pageNumber % 2 === 0
-                ? Math.max(1, pageNumber - 1)
-                : Math.max(1, pageNumber);
+            const odd = clampOddPage(pageNumber, totalPages);
             skipNextSpreadRenderRef.current = false;
             setLeftPage(odd);
             saveBookProgress(book.id, odd).catch(() => {});
@@ -794,13 +967,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       {/* Auto-hiding Bottom Navigation Bar */}
       <div className="lp-bottom-hover-zone">
         <div className="lp-bottom-peek-pill" aria-hidden="true">
-          {leftPage}–{Math.min(totalPages, leftPage + 1)} / {totalPages}
+          {displayLeft}–{displayRight} / {totalPages}
         </div>
         <footer className="lp-reader-bottom">
           <button
             className="lp-icon-btn"
             onClick={() => sceneRef.current?.triggerAnimatedTurn(-1)}
-            disabled={leftPage <= 1}
+            disabled={displayLeft <= 1}
             aria-label="Previous spread"
           >
             <ChevronLeft size={18} />
@@ -811,23 +984,25 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             className="lp-scrubber"
             aria-label="Page scrubber"
             min={1}
-            max={Math.max(1, totalPages)}
+            max={maxOddPage}
             step={2}
-            value={leftPage}
+            value={displayLeft}
             onChange={(e) => {
+              const nextOdd = clampOddPage(Number(e.target.value), totalPages);
               skipNextSpreadRenderRef.current = false;
-              setLeftPage(Number(e.target.value));
+              setLeftPage(nextOdd);
+              scheduleProgressSave(nextOdd);
             }}
           />
 
           <span className="lp-page-readout">
-            {leftPage}–{Math.min(totalPages, leftPage + 1)} / {totalPages}
+            {displayLeft}–{displayRight} / {totalPages}
           </span>
 
           <button
             className="lp-icon-btn"
             onClick={() => sceneRef.current?.triggerAnimatedTurn(1)}
-            disabled={leftPage + 1 >= totalPages}
+            disabled={displayLeft + 1 >= totalPages}
             aria-label="Next spread"
           >
             <ChevronRight size={18} />
