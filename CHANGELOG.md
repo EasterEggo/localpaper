@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-24
+### Added
+- Folio-inspired Three.js 3D wooden bookshelf (`BookshelfScene.ts`) with embossed book spines, page-count thickness, hover pull-out, and horizontal scroll panning
+- `LibraryView.tsx` with 3D Shelf / 2D Grid toggle, drag-and-drop multi-format upload, search filtering, and book deletion
+- Full application shell (`App.tsx`, `styles.css`) and component tests (`LibraryView.test.tsx`)
+
 ## [0.5.0] - 2026-12-24
 ### Added
 - 3D raycasted page annotations (`ReaderView.tsx` + `AnnotationToolbar.tsx`) supporting Graphite Pencil, Multiply-blended Highlighter Markers, Fountain Pen, and Stroke Eraser

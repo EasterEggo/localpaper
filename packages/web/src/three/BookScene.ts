@@ -388,11 +388,13 @@ export class BookScene {
     if (hits.length === 0 || !hits[0].uv) return null;
 
     const hit = hits[0];
+    const uv = hit.uv;
+    if (!uv) return null;
     const side: 'left' | 'right' = hit.object === this.leftPageMesh ? 'left' : 'right';
     return {
       side,
-      x: Math.min(1, Math.max(0, hit.uv.x)),
-      y: Math.min(1, Math.max(0, 1 - hit.uv.y)),
+      x: Math.min(1, Math.max(0, uv.x)),
+      y: Math.min(1, Math.max(0, 1 - uv.y)),
     };
   }
 

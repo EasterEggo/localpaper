@@ -40,7 +40,7 @@ export class PdfPageProvider {
     const offsetY = (targetHeight - vp.height) / 2;
     ctx.save();
     ctx.translate(offsetX, offsetY);
-    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+    await page.render({ canvas, canvasContext: ctx, viewport: vp }).promise;
     ctx.restore();
 
     // Keep cache bounded
