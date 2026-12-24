@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-24
+### Added
+- 3D raycasted page annotations (`ReaderView.tsx` + `AnnotationToolbar.tsx`) supporting Graphite Pencil, Multiply-blended Highlighter Markers, Fountain Pen, and Stroke Eraser
+- Per-page Undo/Redo (`Ctrl+Z`/`Ctrl+Y`), spread clearing, and automatic server persistence
+- Keyboard navigation (`ArrowLeft`/`ArrowRight`/`Space`), page scrubber, and Chapter TOC drawer
+
 ## [0.4.0] - 2026-12-24
 ### Added
 - Three.js 3D Open Book scene (`BookScene.ts`) with hardcover boards, spine, dynamic page stacks, and real-time deforming page-curl mesh
