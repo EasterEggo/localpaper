@@ -1,0 +1,171 @@
+import { describe, it, expect } from 'vitest';
+import JSZip from 'jszip';
+import { PDFDocument } from 'pdf-lib';
+import { parseBookBuffer, UnsupportedFormatError } from '../parsers/index.js';
+
+async function createSampleEpub(): Promise<Buffer> {
+  const zip = new JSZip();
+  zip.file(
+    'META-INF/container.xml',
+    `<?xml version="1.0"?>
+     <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+       <rootfiles>
+         <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+       </rootfiles>
+     </container>`
+  );
+  zip.file(
+    'OEBPS/content.opf',
+    `<?xml version="1.0" encoding="utf-8"?>
+     <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+       <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+         <dc:title>The Art of Paper</dc:title>
+         <dc:creator>Ada Lovelace</dc:creator>
+       </metadata>
+       <manifest>
+         <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+       </manifest>
+       <spine>
+         <itemref idref="ch1"/>
+       </spine>
+     </package>`
+  );
+  zip.file(
+    'OEBPS/ch1.xhtml',
+    `<html xmlns="http://www.w3.org/1999/xhtml">
+       <body>
+         <h1>Chapter One</h1>
+         <p>Ink settles gently into cotton fibers.</p>
+         <blockquote>To read is to voyage through time.</blockquote>
+       </body>
+     </html>`
+  );
+  return Buffer.from(await zip.generateAsync({ type: 'nodebuffer' }));
+}
+
+async function createSampleCbz(): Promise<Buffer> {
+  const zip = new JSZip();
+  // 1x1 transparent PNG
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+    'base64'
+  );
+  zip.file('page_02.png', png);
+  zip.file('page_01.png', png);
+  return Buffer.from(await zip.generateAsync({ type: 'nodebuffer' }));
+}
+
+async function createSamplePdf(): Promise<Buffer> {
+  const doc = await PDFDocument.create();
+  doc.setTitle('Sample Manual');
+  doc.setAuthor('LocalPaper Author');
+  doc.addPage([400, 600]);
+  doc.addPage([400, 600]);
+  doc.addPage([400, 600]);
+  return Buffer.from(await doc.save());
+}
+
+describe('Multi-format Book Parsers', () => {
+  it('parses plain text (.txt) with chapter splitting', async () => {
+    const raw = Buffer.from(
+      'Chapter 1: Dawn\n\nThe sun rose over the quiet library.\n\nPages rustled softly.\n\nChapter 2: Dusk\n\nCandlelight flickered across the desk.',
+      'utf-8'
+    );
+    const parsed = await parseBookBuffer(raw, 'Quiet_Library.txt');
+    expect(parsed.format).toBe('txt');
+    expect(parsed.layoutType).toBe('reflowable');
+    expect(parsed.title).toBe('Quiet Library');
+    expect(parsed.chapters.length).toBeGreaterThanOrEqual(2);
+    expect(parsed.chapters[0].title).toContain('Chapter 1');
+  });
+
+  it('parses Markdown (.md) preserving headings, paragraphs, blockquotes, and code', async () => {
+    const md = Buffer.from(
+      '# My Notes\n\nFirst paragraph here.\n\n> A wise quote\n\n```js\nconst x = 1;\n```\n',
+      'utf-8'
+    );
+    const parsed = await parseBookBuffer(md, 'notes.md');
+    expect(parsed.format).toBe('md');
+    expect(parsed.title).toBe('My Notes');
+    const types = parsed.chapters.flatMap((c) => c.blocks.map((b) => b.type));
+    expect(types).toContain('heading');
+    expect(types).toContain('paragraph');
+    expect(types).toContain('blockquote');
+    expect(types).toContain('code');
+  });
+
+  it('parses HTML (.html) extracting title and body blocks', async () => {
+    const html = Buffer.from(
+      '<html><head><title>HTML Essay</title></head><body><h1>Intro</h1><p>Hello world.</p></body></html>',
+      'utf-8'
+    );
+    const parsed = await parseBookBuffer(html, 'essay.html');
+    expect(parsed.format).toBe('html');
+    expect(parsed.title).toBe('HTML Essay');
+    expect(parsed.chapters[0].blocks.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('parses EPUB (.epub) extracting metadata and XHTML spine chapters', async () => {
+    const epub = await createSampleEpub();
+    const parsed = await parseBookBuffer(epub, 'art-of-paper.epub');
+    expect(parsed.format).toBe('epub');
+    expect(parsed.layoutType).toBe('reflowable');
+    expect(parsed.title).toBe('The Art of Paper');
+    expect(parsed.author).toBe('Ada Lovelace');
+    expect(parsed.chapters).toHaveLength(1);
+    expect(parsed.chapters[0].blocks.some((b) => b.type === 'blockquote')).toBe(true);
+  });
+
+  it('parses FictionBook (.fb2) extracting metadata and sections', async () => {
+    const fb2 = Buffer.from(
+      `<?xml version="1.0" encoding="utf-8"?>
+       <FictionBook>
+         <description>
+           <title-info>
+             <book-title>Northern Tales</book-title>
+             <author><first-name>Elena</first-name><last-name>Vance</last-name></author>
+           </title-info>
+         </description>
+         <body>
+           <section>
+             <title><p>Prologue</p></title>
+             <p>Snow fell gently on the rooftops.</p>
+           </section>
+         </body>
+       </FictionBook>`,
+      'utf-8'
+    );
+    const parsed = await parseBookBuffer(fb2, 'tales.fb2');
+    expect(parsed.format).toBe('fb2');
+    expect(parsed.title).toBe('Northern Tales');
+    expect(parsed.author).toBe('Elena Vance');
+    expect(parsed.chapters[0].blocks.some((b) => b.type === 'paragraph')).toBe(true);
+  });
+
+  it('parses Comic Archive (.cbz) in sorted page order with fixed layout', async () => {
+    const cbz = await createSampleCbz();
+    const parsed = await parseBookBuffer(cbz, 'issue-1.cbz');
+    expect(parsed.format).toBe('cbz');
+    expect(parsed.layoutType).toBe('fixed');
+    expect(parsed.pageCount).toBe(2);
+    expect(parsed.cbzPages).toHaveLength(2);
+    expect(parsed.cbzPages![0].name).toBe('page_01.png');
+    expect(parsed.coverImage).toBeDefined();
+  });
+
+  it('parses PDF (.pdf) extracting metadata and exact page count', async () => {
+    const pdf = await createSamplePdf();
+    const parsed = await parseBookBuffer(pdf, 'manual.pdf');
+    expect(parsed.format).toBe('pdf');
+    expect(parsed.layoutType).toBe('fixed');
+    expect(parsed.title).toBe('Sample Manual');
+    expect(parsed.author).toBe('LocalPaper Author');
+    expect(parsed.pageCount).toBe(3);
+  });
+
+  it('throws UnsupportedFormatError when a Calibre-only format is uploaded without ebook-convert', async () => {
+    await expect(
+      parseBookBuffer(Buffer.from('dummy'), 'book.mobi', { calibreBin: '__nonexistent_calibre_bin__' })
+    ).rejects.toThrow(UnsupportedFormatError);
+  });
+});

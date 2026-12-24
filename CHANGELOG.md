@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-24
+### Added
+- Self-hosted Express + `node:sqlite` backend (`packages/server`)
+- Multi-format native book ingestion parsers: PDF, EPUB, TXT, Markdown, HTML, DOCX, FB2, CBZ, plus optional Calibre (`ebook-convert`) fallback for MOBI/AZW3/RTF/ODT
+- REST API for book upload/deletion, reading progress, per-page annotations, and reader settings
+- Unit and Supertest integration test suite (`parsers.test.ts`, `api.test.ts`)
+
 ## [0.1.0] - 2026-12-24
 ### Added
 - Initial npm workspaces monorepo (`packages/shared`, `packages/server`, `packages/web`)
