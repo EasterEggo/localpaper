@@ -116,6 +116,84 @@ describe('Multi-format Book Parsers', () => {
     expect(parsed.chapters[0].blocks.some((b) => b.type === 'blockquote')).toBe(true);
   });
 
+  it('recognizes EPUB2 chapters from toc.ncx even when XHTML has no h1 headings', async () => {
+    const zip = new JSZip();
+    zip.file(
+      'META-INF/container.xml',
+      `<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`
+    );
+    zip.file(
+      'content.opf',
+      `<?xml version="1.0" encoding="utf-8"?>
+       <package xmlns="http://www.idpf.org/2007/opf" version="2.0">
+         <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>NCX Novel</dc:title></metadata>
+         <manifest>
+           <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+           <item id="p1" href="part1.xhtml" media-type="application/xhtml+xml"/>
+           <item id="p2" href="part2.xhtml" media-type="application/xhtml+xml"/>
+         </manifest>
+         <spine toc="ncx">
+           <itemref idref="p1"/>
+           <itemref idref="p2"/>
+         </spine>
+       </package>`
+    );
+    zip.file(
+      'toc.ncx',
+      `<?xml version="1.0" encoding="utf-8"?>
+       <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/">
+         <navMap>
+           <navPoint id="n1"><navLabel><text>Prologue: The Storm</text></navLabel><content src="part1.xhtml"/></navPoint>
+           <navPoint id="n2"><navLabel><text>Chapter 1: Awakening</text></navLabel><content src="part2.xhtml"/></navPoint>
+         </navMap>
+       </ncx>`
+    );
+    zip.file('part1.xhtml', '<html><body><p>Thunder rolled across the valley.</p></body></html>');
+    zip.file('part2.xhtml', '<html><body><p>Morning light broke through the clouds.</p></body></html>');
+
+    const buf = Buffer.from(await zip.generateAsync({ type: 'nodebuffer' }));
+    const parsed = await parseBookBuffer(buf, 'ncx-novel.epub');
+    expect(parsed.chapters).toHaveLength(2);
+    expect(parsed.chapters[0].title).toBe('Prologue: The Storm');
+    expect(parsed.chapters[1].title).toBe('Chapter 1: Awakening');
+  });
+
+  it('splits a single-file EPUB into multiple chapters using headings', async () => {
+    const zip = new JSZip();
+    zip.file(
+      'META-INF/container.xml',
+      `<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`
+    );
+    zip.file(
+      'OEBPS/content.opf',
+      `<?xml version="1.0" encoding="utf-8"?>
+       <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+         <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Single File Book</dc:title></metadata>
+         <manifest>
+           <item id="all" href="book.xhtml" media-type="application/xhtml+xml"/>
+         </manifest>
+         <spine><itemref idref="all"/></spine>
+       </package>`
+    );
+    zip.file(
+      'OEBPS/book.xhtml',
+      `<html><body>
+        <h1>Part I: Beginning</h1><p>First section text.</p>
+        <h1>Part II: Middle</h1><p>Second section text.</p>
+        <h1>Part III: End</h1><p>Final section text.</p>
+      </body></html>`
+    );
+
+    const buf = Buffer.from(await zip.generateAsync({ type: 'nodebuffer' }));
+    const parsed = await parseBookBuffer(buf, 'single-file.epub');
+    expect(parsed.chapters).toHaveLength(3);
+    expect(parsed.chapters.map((c) => c.title)).toEqual([
+      'Part I: Beginning',
+      'Part II: Middle',
+      'Part III: End',
+    ]);
+  });
+
   it('parses FictionBook (.fb2) extracting metadata and sections', async () => {
     const fb2 = Buffer.from(
       `<?xml version="1.0" encoding="utf-8"?>

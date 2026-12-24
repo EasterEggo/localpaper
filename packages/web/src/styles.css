@@ -403,32 +403,40 @@ button {
   font-size: 0.85rem;
 }
 
-/* Reader HUD */
-.lp-reader-top {
+/* Reader HUD — Auto-hiding Top & Bottom Bars + Side Annotation Rail */
+.lp-top-hover-zone {
   position: absolute;
   top: 0;
   left: 0;
   right: 0;
+  height: 76px;
   z-index: 15;
+}
+
+.lp-reader-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0.9rem 1.25rem;
-  pointer-events: none;
+  padding: 0.75rem 1.25rem;
+  opacity: 0.25;
+  transform: translateY(-4px);
+  transition: opacity 0.2s ease, transform 0.2s ease;
 }
 
-.lp-reader-top > * {
-  pointer-events: auto;
+.lp-top-hover-zone:hover .lp-reader-top,
+.lp-top-hover-zone.pinned .lp-reader-top {
+  opacity: 1;
+  transform: translateY(0);
 }
 
 .lp-book-title-pill {
-  padding: 0.42rem 1rem;
+  padding: 0.4rem 0.95rem;
   border-radius: 999px;
   background: var(--surface);
   border: 1px solid var(--border);
   backdrop-filter: blur(12px);
   font-family: 'Crimson Pro', Georgia, serif;
-  font-size: 1.02rem;
+  font-size: 1rem;
   max-width: 45vw;
   white-space: nowrap;
   overflow: hidden;
@@ -446,18 +454,19 @@ button {
   gap: 0.5rem;
 }
 
-/* Annotation Toolbar */
+/* Vertical Side Annotation Rail */
 .lp-annot-bar {
   position: absolute;
-  top: 4.25rem;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 15;
+  left: 0.85rem;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 16;
   display: flex;
+  flex-direction: column;
   align-items: center;
   gap: 0.35rem;
-  padding: 0.35rem 0.65rem;
-  border-radius: 999px;
+  padding: 0.55rem 0.4rem;
+  border-radius: 22px;
   background: var(--surface-strong);
   border: 1px solid var(--border);
   backdrop-filter: blur(14px);
@@ -491,14 +500,15 @@ button {
 }
 
 .lp-divider-v {
-  width: 1px;
-  height: 20px;
+  width: 22px;
+  height: 1px;
   background: var(--border);
-  margin: 0 0.2rem;
+  margin: 0.15rem 0;
 }
 
 .lp-color-row {
   display: flex;
+  flex-direction: column;
   align-items: center;
   gap: 0.3rem;
 }
@@ -517,17 +527,43 @@ button {
 }
 
 .lp-width-slider {
-  width: 72px;
+  width: 34px;
   accent-color: var(--accent);
 }
 
-/* Bottom Reader Bar */
-.lp-reader-bottom {
+/* Auto-hiding Bottom Reader Bar */
+.lp-bottom-hover-zone {
   position: absolute;
-  bottom: 1rem;
-  left: 50%;
-  transform: translateX(-50%);
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 76px;
   z-index: 15;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 0.85rem;
+}
+
+.lp-bottom-peek-pill {
+  position: absolute;
+  bottom: 0.4rem;
+  padding: 0.18rem 0.65rem;
+  border-radius: 999px;
+  background: rgba(28, 23, 19, 0.55);
+  border: 1px solid rgba(236, 214, 178, 0.12);
+  font-size: 0.7rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+
+.lp-bottom-hover-zone:hover .lp-bottom-peek-pill {
+  opacity: 0;
+}
+
+.lp-reader-bottom {
   display: flex;
   align-items: center;
   gap: 0.65rem;
@@ -536,6 +572,17 @@ button {
   background: var(--surface-strong);
   border: 1px solid var(--border);
   backdrop-filter: blur(14px);
+  opacity: 0;
+  transform: translateY(18px);
+  pointer-events: none;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.lp-bottom-hover-zone:hover .lp-reader-bottom,
+.lp-bottom-hover-zone:focus-within .lp-reader-bottom {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
 }
 
 .lp-scrubber {

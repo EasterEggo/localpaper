@@ -246,7 +246,10 @@ async function parseEpub(buffer: Buffer, filename: string): Promise<ParsedBookRe
   const author = $opf('dc\\:creator, creator').first().text().trim() || '';
 
   const manifest = new Map<string, { href: string; mediaType: string; properties: string }>();
-  $opf('manifest item').each((_, el) => {
+  $opf('*').each((_, el) => {
+    if (el.type !== 'tag') return;
+    const localName = (el.tagName || '').split(':').pop()?.toLowerCase();
+    if (localName !== 'item') return;
     const id = $opf(el).attr('id');
     const href = $opf(el).attr('href');
     const mediaType = $opf(el).attr('media-type') || '';
@@ -255,6 +258,66 @@ async function parseEpub(buffer: Buffer, filename: string): Promise<ParsedBookRe
       manifest.set(id, { href, mediaType, properties });
     }
   });
+
+  // Build TOC lookup from EPUB3 nav document and/or EPUB2 toc.ncx
+  const tocByFile = new Map<string, string>();
+  const tocByAnchor = new Map<string, string>();
+
+  const registerTocLink = (baseDir: string, rawHref: string | undefined, rawLabel: string) => {
+    const label = rawLabel.replace(/\s+/g, ' ').trim();
+    if (!rawHref || !label) return;
+    const [filePart, fragPart] = rawHref.split('#');
+    const decodedFile = decodeURIComponent(filePart || '');
+    const fullFile = baseDir === '.' ? decodedFile : path.posix.normalize(path.posix.join(baseDir, decodedFile));
+    if (fragPart) {
+      tocByAnchor.set(`${fullFile}#${decodeURIComponent(fragPart)}`, label);
+    }
+    if (!tocByFile.has(fullFile)) {
+      tocByFile.set(fullFile, label);
+    }
+  };
+
+  // 1) EPUB3 nav
+  let navHref: string | null = null;
+  for (const item of manifest.values()) {
+    if (item.properties.split(/\s+/).includes('nav')) {
+      navHref = resolveHref(item.href);
+      const navEntry = zip.file(navHref);
+      if (navEntry) {
+        const navHtml = await navEntry.async('string');
+        const $nav = cheerio.load(navHtml);
+        const navDir = path.posix.dirname(navHref);
+        const tocNav = $nav('nav[epub\\:type*="toc"], nav[role="doc-toc"], nav').first();
+        tocNav.find('a[href]').each((_, a) => {
+          registerTocLink(navDir, $nav(a).attr('href'), $nav(a).text());
+        });
+      }
+      break;
+    }
+  }
+
+  // 2) EPUB2 toc.ncx
+  let ncxItem = Array.from(manifest.values()).find(
+    (m) => m.mediaType === 'application/x-dtbncx+xml' || m.href.toLowerCase().endsWith('.ncx')
+  );
+  if (!ncxItem) {
+    const tocId = $opf('spine').attr('toc');
+    if (tocId) ncxItem = manifest.get(tocId);
+  }
+  if (ncxItem) {
+    const ncxFull = resolveHref(ncxItem.href);
+    const ncxEntry = zip.file(ncxFull);
+    if (ncxEntry) {
+      const ncxXml = await ncxEntry.async('string');
+      const $ncx = cheerio.load(ncxXml, { xmlMode: true });
+      const ncxDir = path.posix.dirname(ncxFull);
+      $ncx('navPoint').each((_, np) => {
+        const label = $ncx(np).children('navLabel').first().text();
+        const src = $ncx(np).children('content').first().attr('src');
+        registerTocLink(ncxDir, src, label);
+      });
+    }
+  }
 
   // Extract cover image if declared
   let coverImage: { data: Buffer; mimeType: string } | undefined;
@@ -283,7 +346,10 @@ async function parseEpub(buffer: Buffer, filename: string): Promise<ParsedBookRe
 
   const chapters: Chapter[] = [];
   const spineIds: string[] = [];
-  $opf('spine itemref').each((_, el) => {
+  $opf('*').each((_, el) => {
+    if (el.type !== 'tag') return;
+    const localName = (el.tagName || '').split(':').pop()?.toLowerCase();
+    if (localName !== 'itemref') return;
     const idref = $opf(el).attr('idref');
     if (idref) spineIds.push(idref);
   });
@@ -291,18 +357,71 @@ async function parseEpub(buffer: Buffer, filename: string): Promise<ParsedBookRe
   for (let i = 0; i < spineIds.length; i++) {
     const item = manifest.get(spineIds[i]);
     if (!item) continue;
-    const entry = zip.file(resolveHref(item.href));
+    const resolvedPath = path.posix.normalize(resolveHref(item.href));
+    if (navHref && resolvedPath === path.posix.normalize(navHref) && spineIds.length > 1) {
+      continue;
+    }
+    const entry = zip.file(resolvedPath);
     if (!entry) continue;
     const xhtml = await entry.async('string');
     const { title: chTitle, blocks } = htmlToBlocks(xhtml);
     if (blocks.length === 0) continue;
+
+    // If a single spine file contains multiple top-level headings (h1/h2), split into chapters
+    const h1Indices = blocks
+      .map((b, idx) => (b.type === 'heading' && b.level === 1 ? idx : -1))
+      .filter((idx) => idx >= 0);
+    const h2Indices = blocks
+      .map((b, idx) => (b.type === 'heading' && b.level <= 2 ? idx : -1))
+      .filter((idx) => idx >= 0);
+
+    const splitIndices =
+      h1Indices.length >= 2
+        ? h1Indices
+        : spineIds.length <= 2 && h2Indices.length >= 2
+          ? h2Indices
+          : [];
+
+    if (splitIndices.length >= 2) {
+      if (splitIndices[0] > 0) {
+        const preBlocks = blocks.slice(0, splitIndices[0]);
+        chapters.push({
+          id: `ch-${chapters.length + 1}`,
+          title: tocByFile.get(resolvedPath) || chTitle || title,
+          blocks: preBlocks,
+        });
+      }
+      for (let s = 0; s < splitIndices.length; s++) {
+        const start = splitIndices[s];
+        const end = s + 1 < splitIndices.length ? splitIndices[s + 1] : blocks.length;
+        const slice = blocks.slice(start, end);
+        const heading = slice[0];
+        const sliceTitle =
+          heading && heading.type === 'heading'
+            ? heading.text
+            : `Chapter ${chapters.length + 1}`;
+        chapters.push({
+          id: `ch-${chapters.length + 1}`,
+          title: sliceTitle,
+          blocks: slice,
+        });
+      }
+      continue;
+    }
+
     const heading = blocks.find((b) => b.type === 'heading');
+    const tocLabel =
+      tocByFile.get(resolvedPath) ||
+      Array.from(tocByAnchor.entries()).find(([k]) => k.startsWith(`${resolvedPath}#`))?.[1];
+    const resolvedChapterTitle =
+      tocLabel ||
+      (heading && 'text' in heading ? heading.text : undefined) ||
+      (chTitle && chTitle.toLowerCase() !== 'unknown' ? chTitle : undefined) ||
+      `Chapter ${chapters.length + 1}`;
+
     chapters.push({
       id: `ch-${chapters.length + 1}`,
-      title:
-        (heading && 'text' in heading ? heading.text : undefined) ||
-        chTitle ||
-        `Chapter ${chapters.length + 1}`,
+      title: resolvedChapterTitle,
       blocks,
     });
   }

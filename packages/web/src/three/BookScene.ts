@@ -2,8 +2,9 @@ import * as THREE from 'three';
 import {
   LIGHT_PRESETS,
   computePageCurlVertex,
-  computeScrollTurnStep,
+  computeTurnDurationMs,
   computeWeightProperties,
+  evaluateWheelTurnIntent,
   type ReaderSettings,
 } from '@localpaper/shared';
 
@@ -16,7 +17,9 @@ export interface PagePointerHit {
 }
 
 export interface BookSceneCallbacks {
-  onTurnPage: (delta: number) => void;
+  canTurn: (direction: 1 | -1) => boolean;
+  onTurnStart: (direction: 1 | -1) => void;
+  onTurnComplete: (direction: 1 | -1) => void;
   onPointerDown?: (hit: PagePointerHit) => void;
   onPointerMove?: (hit: PagePointerHit) => void;
   onPointerUp?: () => void;
@@ -26,6 +29,10 @@ const PAGE_W = 2.05;
 const PAGE_H = 2.88;
 const SEG_X = 28;
 const SEG_Y = 18;
+
+function easeInOutCubic(t: number): number {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
 
 export class BookScene {
   private container: HTMLElement;
@@ -55,6 +62,9 @@ export class BookScene {
   private turnFrontTexture: THREE.CanvasTexture;
   private turnBackTexture: THREE.CanvasTexture;
 
+  private dirtyLeft = false;
+  private dirtyRight = false;
+
   private raycaster = new THREE.Raycaster();
   private pointer = new THREE.Vector2();
 
@@ -63,11 +73,15 @@ export class BookScene {
   private isAnnotationMode = false;
   private isPointerDrawing = false;
 
-  // Turn animation state
-  private turnProgress = 0; // -1..1 (positive = turning forward right->left, negative = backward left->right)
-  private targetTurnProgress = 0;
-  private isAnimatingFlip = false;
-  private lastWheelTime = 0;
+  // Discrete smooth 1-scroll page-turn animation state
+  private activeTurn: {
+    direction: 1 | -1;
+    startTime: number;
+    durationMs: number;
+  } | null = null;
+  private wheelAccumulator = 0;
+  private lastTurnCompletedAt = 0;
+
   private animFrameId = 0;
   private clock = new THREE.Clock();
 
@@ -92,13 +106,11 @@ export class BookScene {
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(
-      34,
+      32,
       container.clientWidth / Math.max(1, container.clientHeight),
       0.1,
       50
     );
-    this.camera.position.set(0, -0.95, 6.25);
-    this.camera.lookAt(0, 0, 0);
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -109,11 +121,13 @@ export class BookScene {
     this.renderer.toneMappingExposure = 1.05;
     container.appendChild(this.renderer.domElement);
 
+    this.fitCameraToBook();
+
     // Desk surface
-    const deskGeo = new THREE.PlaneGeometry(18, 12);
+    const deskGeo = new THREE.PlaneGeometry(24, 16);
     const deskMat = new THREE.MeshStandardMaterial({
-      color: '#221a14',
-      roughness: 0.88,
+      color: '#1c1510',
+      roughness: 0.9,
       metalness: 0.04,
     });
     this.deskMesh = new THREE.Mesh(deskGeo, deskMat);
@@ -132,7 +146,7 @@ export class BookScene {
     this.keyLight.shadow.bias = -0.0005;
     this.scene.add(this.keyLight);
 
-    this.warmLight = new THREE.PointLight('#ffaa55', 0.6, 12);
+    this.warmLight = new THREE.PointLight('#ffaa55', 0.6, 14);
     this.warmLight.position.set(-2.2, 1.5, 3.2);
     this.scene.add(this.warmLight);
 
@@ -161,7 +175,16 @@ export class BookScene {
     this.rightCover.receiveShadow = true;
     this.bookGroup.add(this.rightCover);
 
-    const spineGeo = new THREE.CylinderGeometry(0.14, 0.14, coverH, 16, 1, false, Math.PI * 0.5, Math.PI);
+    const spineGeo = new THREE.CylinderGeometry(
+      0.14,
+      0.14,
+      coverH,
+      16,
+      1,
+      false,
+      Math.PI * 0.5,
+      Math.PI
+    );
     this.spineMesh = new THREE.Mesh(spineGeo, coverMat);
     this.spineMesh.position.set(0, 0, -0.17);
     this.spineMesh.castShadow = true;
@@ -191,7 +214,6 @@ export class BookScene {
     this.turnFrontTexture = this.makeTexture(canvases.turnFront);
     this.turnBackTexture = this.makeTexture(canvases.turnBack);
 
-    // Slightly arched static left & right pages
     const leftGeo = this.createStaticPageGeometry('left');
     const rightGeo = this.createStaticPageGeometry('right');
 
@@ -231,7 +253,6 @@ export class BookScene {
       side: THREE.BackSide,
     });
 
-    // Flip UVs horizontally on the back mesh so back page reads left-to-right when turned
     const backUvs = turnGeoBack.attributes.uv;
     for (let i = 0; i < backUvs.count; i++) {
       backUvs.setX(i, 1 - backUvs.getX(i));
@@ -255,6 +276,33 @@ export class BookScene {
     this.animate();
   }
 
+  /**
+   * Automatically fits the camera so the 3D book fills ~92% of the viewport
+   * cleanly across any screen aspect ratio.
+   */
+  private fitCameraToBook(): void {
+    const w = this.container.clientWidth;
+    const h = Math.max(1, this.container.clientHeight);
+    const aspect = w / h;
+    this.camera.aspect = aspect;
+    this.camera.updateProjectionMatrix();
+
+    const bookW = PAGE_W * 2 + 0.42;
+    const bookH = PAGE_H + 0.34;
+    const vFovRad = THREE.MathUtils.degToRad(this.camera.fov);
+    const tanHalfV = Math.tan(vFovRad / 2);
+    const tanHalfH = tanHalfV * aspect;
+
+    // Fit both width and height with ~7% breathing room
+    const distForHeight = (bookH / 2) / tanHalfV * 1.09;
+    const distForWidth = (bookW / 2) / tanHalfH * 1.12;
+    const dist = Math.max(distForHeight, distForWidth);
+
+    // Slight downward tilt for tactile 3D perspective without shrinking the book
+    this.camera.position.set(0, -dist * 0.09, dist);
+    this.camera.lookAt(0, 0.02, 0);
+  }
+
   private makeTexture(canvas: HTMLCanvasElement): THREE.CanvasTexture {
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -267,10 +315,9 @@ export class BookScene {
     const geo = new THREE.PlaneGeometry(PAGE_W, PAGE_H, 20, 8);
     const pos = geo.attributes.position;
     for (let i = 0; i < pos.count; i++) {
-      const localX = pos.getX(i); // -PAGE_W/2 .. +PAGE_W/2
+      const localX = pos.getX(i);
       const u = side === 'right' ? (localX + PAGE_W / 2) / PAGE_W : (PAGE_W / 2 - localX) / PAGE_W;
       const worldX = side === 'right' ? u * PAGE_W : -u * PAGE_W;
-      // Gentle natural arch rising away from the spine gutter
       const z = Math.sin(u * Math.PI) * 0.055 + u * 0.01;
       pos.setXYZ(i, worldX, pos.getY(i), z);
     }
@@ -296,8 +343,7 @@ export class BookScene {
           PAGE_W,
           PAGE_H
         );
-        // Slight +Z offset to prevent z-fighting with static pages
-        const z = pt.z + 0.014;
+        const z = pt.z + 0.016;
         frontPos.setXYZ(idx, pt.x, pt.y, z);
         backPos.setXYZ(idx, pt.x, pt.y, z - 0.002);
       }
@@ -342,19 +388,18 @@ export class BookScene {
     this.ambientLight.color.set(preset.ambientColor);
     this.ambientLight.intensity = preset.ambientIntensity * settings.lightIntensity;
 
-    // Blend key light warmth from cool white (#eef4ff) to deep amber (#ff9d47)
     const cool = new THREE.Color('#eef4ff');
     const warm = new THREE.Color('#ff9d47');
     const keyCol = cool.clone().lerp(warm, settings.lightWarmth);
     this.keyLight.color.copy(keyCol);
     this.keyLight.intensity = preset.keyIntensity * settings.lightIntensity;
 
-    // Position light angle horizontally (-1 left .. +1 right)
     const angleRad = settings.lightAngle * 1.1;
     this.keyLight.position.set(Math.sin(angleRad) * 4.5, 2.3, Math.cos(angleRad) * 4.8 + 1.2);
 
     this.warmLight.color.set(preset.keyColor);
-    this.warmLight.intensity = preset.flicker > 0 ? 0.9 * settings.lightIntensity : 0.35 * settings.lightIntensity;
+    this.warmLight.intensity =
+      preset.flicker > 0 ? 0.9 * settings.lightIntensity : 0.35 * settings.lightIntensity;
 
     this.updateStackThickness();
   }
@@ -369,13 +414,30 @@ export class BookScene {
     this.rightTexture.needsUpdate = true;
     this.turnFrontTexture.needsUpdate = true;
     this.turnBackTexture.needsUpdate = true;
+    this.dirtyLeft = false;
+    this.dirtyRight = false;
+  }
+
+  /** Fast single-side texture update coalesced to animation frames for 120fps drawing */
+  public markSideTextureDirty(side: 'left' | 'right'): void {
+    if (side === 'left') this.dirtyLeft = true;
+    else this.dirtyRight = true;
   }
 
   public triggerAnimatedTurn(direction: 1 | -1): void {
-    if (this.isAnimatingFlip) return;
-    this.isAnimatingFlip = true;
-    this.turnProgress = direction === 1 ? 0.02 : -0.02;
-    this.targetTurnProgress = direction;
+    if (this.activeTurn) return;
+    if (!this.callbacks.canTurn(direction)) return;
+
+    this.callbacks.onTurnStart(direction);
+    this.activeTurn = {
+      direction,
+      startTime: performance.now(),
+      durationMs: computeTurnDurationMs(this.settings.paperWeight),
+    };
+    const startCurl = direction === 1 ? 0 : 1;
+    this.deformTurningPage(startCurl);
+    this.turnFrontMesh.visible = true;
+    this.turnBackMesh.visible = true;
   }
 
   private getPointerHit(ev: PointerEvent): PagePointerHit | null {
@@ -385,7 +447,7 @@ export class BookScene {
 
     this.raycaster.setFromCamera(this.pointer, this.camera);
     const hits = this.raycaster.intersectObjects([this.leftPageMesh, this.rightPageMesh]);
-    if (hits.length === 0 || !hits[0].uv) return null;
+    if (hits.length === 0) return null;
 
     const hit = hits[0];
     const uv = hit.uv;
@@ -400,21 +462,17 @@ export class BookScene {
 
   private handleWheel = (ev: WheelEvent) => {
     ev.preventDefault();
-    this.lastWheelTime = performance.now();
-    this.isAnimatingFlip = false;
+    const now = performance.now();
+    // Ignore tiny momentum tail right after a turn completes
+    if (this.activeTurn || now - this.lastTurnCompletedAt < 110) {
+      return;
+    }
 
-    const step = computeScrollTurnStep(
-      this.targetTurnProgress,
-      ev.deltaY,
-      this.settings.paperWeight
-    );
+    const intent = evaluateWheelTurnIntent(this.wheelAccumulator, ev.deltaY, 36);
+    this.wheelAccumulator = intent.remainingDelta;
 
-    if (step.pageDelta !== 0) {
-      this.callbacks.onTurnPage(step.pageDelta);
-      this.turnProgress = step.progress;
-      this.targetTurnProgress = step.progress;
-    } else {
-      this.targetTurnProgress = step.progress;
+    if (intent.turnDirection !== 0) {
+      this.triggerAnimatedTurn(intent.turnDirection);
     }
   };
 
@@ -442,9 +500,8 @@ export class BookScene {
   private handleResize = () => {
     const w = this.container.clientWidth;
     const h = Math.max(1, this.container.clientHeight);
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    this.fitCameraToBook();
   };
 
   private bindEvents(): void {
@@ -458,7 +515,18 @@ export class BookScene {
 
   private animate = () => {
     this.animFrameId = requestAnimationFrame(this.animate);
+    const now = performance.now();
     const elapsed = this.clock.getElapsedTime();
+
+    // Coalesced single-side texture uploads for smooth 60-120fps drawing
+    if (this.dirtyLeft) {
+      this.leftTexture.needsUpdate = true;
+      this.dirtyLeft = false;
+    }
+    if (this.dirtyRight) {
+      this.rightTexture.needsUpdate = true;
+      this.dirtyRight = false;
+    }
 
     // Candlelight / fireplace flicker
     const preset = LIGHT_PRESETS[this.settings.lightPreset];
@@ -472,39 +540,21 @@ export class BookScene {
       this.warmLight.intensity = 0.9 * this.settings.lightIntensity * factor;
     }
 
-    // Smooth turn interpolation & settle
-    const now = performance.now();
-    if (!this.isAnimatingFlip && Math.abs(this.targetTurnProgress) > 0.001 && now - this.lastWheelTime > 220) {
-      if (Math.abs(this.targetTurnProgress) > 0.42) {
-        this.targetTurnProgress = this.targetTurnProgress > 0 ? 1 : -1;
-        this.isAnimatingFlip = true;
-      } else {
-        this.targetTurnProgress = 0;
-      }
-    }
-
-    const stiffness = computeWeightProperties(this.settings.paperWeight).stiffness;
-    const lerpSpeed = this.isAnimatingFlip ? 0.14 - stiffness * 0.04 : 0.22;
-    this.turnProgress += (this.targetTurnProgress - this.turnProgress) * lerpSpeed;
-
-    if (this.isAnimatingFlip && Math.abs(this.targetTurnProgress - this.turnProgress) < 0.015) {
-      const dir = this.targetTurnProgress > 0 ? 1 : -1;
-      this.isAnimatingFlip = false;
-      this.turnProgress = 0;
-      this.targetTurnProgress = 0;
-      this.callbacks.onTurnPage(dir);
-    }
-
-    const absP = Math.abs(this.turnProgress);
-    if (absP > 0.004) {
-      this.turnFrontMesh.visible = true;
-      this.turnBackMesh.visible = true;
-      // Forward turn: 0 -> 1; Backward turn: 1 -> 0
-      const curlP = this.turnProgress >= 0 ? absP : 1 - absP;
+    // Crisp eased page-turn animation
+    if (this.activeTurn) {
+      const rawT = Math.min(1, (now - this.activeTurn.startTime) / this.activeTurn.durationMs);
+      const eased = easeInOutCubic(rawT);
+      const curlP = this.activeTurn.direction === 1 ? eased : 1 - eased;
       this.deformTurningPage(curlP);
-    } else {
-      this.turnFrontMesh.visible = false;
-      this.turnBackMesh.visible = false;
+
+      if (rawT >= 1) {
+        const dir = this.activeTurn.direction;
+        this.activeTurn = null;
+        this.lastTurnCompletedAt = now;
+        this.turnFrontMesh.visible = false;
+        this.turnBackMesh.visible = false;
+        this.callbacks.onTurnComplete(dir);
+      }
     }
 
     this.renderer.render(this.scene, this.camera);

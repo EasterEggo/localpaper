@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-24
+### Added
+- EPUB2 `toc.ncx` and EPUB3 `nav` chapter title extraction, namespace-agnostic OPF parsing, and single-file multi-heading chapter splitting
+- `evaluateWheelTurnIntent` and `computeTurnDurationMs` in `@localpaper/shared` with unit tests for instant 1-scroll page turns
+- Base-page canvas caching (`renderBasePageToCanvas` + `compositePageWithAnnotations`) and frame-coalesced single-side WebGL texture uploads for lag-free 60–120fps drawing
+- Dynamic viewport-fitting 3D camera (`fitCameraToBook`), left-side vertical annotation rail, and auto-hiding top/bottom reader bars
+
+### Fixed
+- EPUB chapters failing to appear in the Chapters TOC drawer (now matches by `chapterId` and displays all detected chapters)
+- Multi-scroll requirement and stutter when turning pages via mouse wheel
+- Drawing lag caused by re-rendering paper grain/foxing/text across all 4 canvases on every pointermove
+
 ## [1.0.0] - 2026-12-24
 ### Added
 - Production single-port self-hosting (`npm run build && npm start`)

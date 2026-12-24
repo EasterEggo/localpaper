@@ -197,9 +197,9 @@ export function drawAnnotationStrokes(
   }
 }
 
-export function renderPageToCanvas(
+export function renderBasePageToCanvas(
   canvas: HTMLCanvasElement,
-  options: RenderPageOptions
+  options: Omit<RenderPageOptions, 'strokes'>
 ): void {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
@@ -310,7 +310,6 @@ export function renderPageToCanvas(
   // 6. Wear layer: creases, edge softening, corner wear
   if (settings.paperWear > 0) {
     const wear = settings.paperWear / 100;
-    // Subtle diagonal crease
     if (wear > 0.25) {
       ctx.save();
       ctx.strokeStyle = `rgba(90, 68, 42, ${wear * 0.14})`;
@@ -322,7 +321,6 @@ export function renderPageToCanvas(
       ctx.stroke();
       ctx.restore();
     }
-    // Fore-edge wear darkening
     const edgeX = side === 'right' ? width : 0;
     const edgeGrad = ctx.createLinearGradient(
       edgeX,
@@ -348,8 +346,29 @@ export function renderPageToCanvas(
   ctx.fillStyle = gutterGrad;
   ctx.fillRect(side === 'right' ? 0 : width - gutterWidth, 0, gutterWidth, height);
 
-  // 8. Annotations (pencil, markers, pen)
-  drawAnnotationStrokes(ctx, options.strokes, width, height);
-
   ctx.restore();
+}
+
+export function compositePageWithAnnotations(
+  targetCanvas: HTMLCanvasElement,
+  baseCanvas: HTMLCanvasElement,
+  strokes: AnnotationStroke[]
+): void {
+  const ctx = targetCanvas.getContext('2d');
+  if (!ctx) return;
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.drawImage(baseCanvas, 0, 0);
+  drawAnnotationStrokes(ctx, strokes, targetCanvas.width, targetCanvas.height);
+  ctx.restore();
+}
+
+export function renderPageToCanvas(
+  canvas: HTMLCanvasElement,
+  options: RenderPageOptions
+): void {
+  renderBasePageToCanvas(canvas, options);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  drawAnnotationStrokes(ctx, options.strokes, canvas.width, canvas.height);
 }

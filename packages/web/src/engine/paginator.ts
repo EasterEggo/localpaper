@@ -14,6 +14,7 @@ export interface RenderedLine {
 
 export interface PaginatedPage {
   pageNumber: number;
+  chapterId: string;
   chapterTitle: string;
   lines: RenderedLine[];
 }
@@ -87,12 +88,14 @@ export function paginateChapters(
 
   const pages: PaginatedPage[] = [];
   let currentLines: RenderedLine[] = [];
+  let currentChapterId = chapters[0]?.id ?? 'ch-1';
   let currentChapterTitle = chapters[0]?.title ?? '';
   let y = marginTop;
 
   const flushPage = () => {
     pages.push({
       pageNumber: pages.length + 1,
+      chapterId: currentChapterId,
       chapterTitle: currentChapterTitle,
       lines: currentLines,
     });
@@ -105,6 +108,7 @@ export function paginateChapters(
     if (cIdx > 0 && currentLines.length > 0) {
       flushPage();
     }
+    currentChapterId = chapter.id;
     currentChapterTitle = chapter.title;
     if (cIdx > 0) {
       y = marginTop + scaledFont * 1.2;

@@ -138,6 +138,49 @@ export function computeScrollTurnStep(
   return { progress: next, pageDelta };
 }
 
+export interface WheelTurnIntent {
+  /** -1 = turn backward, 0 = not enough delta yet, +1 = turn forward */
+  turnDirection: -1 | 0 | 1;
+  /** Residual accumulated delta for subtle trackpad gestures */
+  remainingDelta: number;
+}
+
+/**
+ * Evaluates mouse wheel or trackpad delta so a single standard wheel notch (~100px)
+ * immediately triggers 1 smooth page turn, while subtle trackpad deltas accumulate cleanly.
+ */
+export function evaluateWheelTurnIntent(
+  accumulatedDelta: number,
+  wheelDelta: number,
+  threshold = 36
+): WheelTurnIntent {
+  if (wheelDelta === 0) {
+    return { turnDirection: 0, remainingDelta: accumulatedDelta };
+  }
+  // Reset residual when user reverses scroll direction
+  const base =
+    accumulatedDelta !== 0 && Math.sign(accumulatedDelta) !== Math.sign(wheelDelta)
+      ? 0
+      : accumulatedDelta;
+  const sum = base + wheelDelta;
+
+  if (sum >= threshold) {
+    return { turnDirection: 1, remainingDelta: 0 };
+  }
+  if (sum <= -threshold) {
+    return { turnDirection: -1, remainingDelta: 0 };
+  }
+  return { turnDirection: 0, remainingDelta: sum };
+}
+
+/**
+ * Returns the physical page-turn animation duration in ms based on paper weight (GSM).
+ */
+export function computeTurnDurationMs(gsm: number): number {
+  const props = computeWeightProperties(gsm);
+  return Math.round(265 + props.stiffness * 175);
+}
+
 function pointToSegmentDistance(
   px: number,
   py: number,

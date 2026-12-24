@@ -3,6 +3,8 @@ import {
   computeWeightProperties,
   computePageCurlVertex,
   computeScrollTurnStep,
+  computeTurnDurationMs,
+  evaluateWheelTurnIntent,
   hitTestStroke,
 } from '../physics.js';
 import type { AnnotationStroke } from '../schemas.js';
@@ -100,6 +102,39 @@ describe('Scroll-to-Turn Physics (computeScrollTurnStep)', () => {
     const light = computeScrollTurnStep(0, 100, 55);
     const heavy = computeScrollTurnStep(0, 100, 190);
     expect(light.progress).toBeGreaterThan(heavy.progress);
+  });
+
+  it('triggers an immediate page turn on a single standard mouse wheel notch (deltaY=100)', () => {
+    const fwd = evaluateWheelTurnIntent(0, 100);
+    expect(fwd.turnDirection).toBe(1);
+    expect(fwd.remainingDelta).toBe(0);
+
+    const back = evaluateWheelTurnIntent(0, -100);
+    expect(back.turnDirection).toBe(-1);
+    expect(back.remainingDelta).toBe(0);
+  });
+
+  it('accumulates small trackpad deltas until threshold and resets on direction reversal', () => {
+    const s1 = evaluateWheelTurnIntent(0, 20);
+    expect(s1.turnDirection).toBe(0);
+    expect(s1.remainingDelta).toBe(20);
+
+    const s2 = evaluateWheelTurnIntent(s1.remainingDelta, 20);
+    expect(s2.turnDirection).toBe(1);
+    expect(s2.remainingDelta).toBe(0);
+
+    // Direction reversal discards opposite residual
+    const rev = evaluateWheelTurnIntent(25, -15);
+    expect(rev.turnDirection).toBe(0);
+    expect(rev.remainingDelta).toBe(-15);
+  });
+
+  it('computes tactile turn duration scaling smoothly with paper GSM', () => {
+    const lightMs = computeTurnDurationMs(55);
+    const heavyMs = computeTurnDurationMs(190);
+    expect(lightMs).toBeGreaterThanOrEqual(260);
+    expect(heavyMs).toBeGreaterThan(lightMs);
+    expect(heavyMs).toBeLessThanOrEqual(460);
   });
 });
 
