@@ -1,0 +1,184 @@
+import type { AnnotationStroke, StrokePoint } from './schemas.js';
+
+export interface PaperWeightProperties {
+  /** Normalized stiffness [0..1] derived from GSM */
+  stiffness: number;
+  /** Curl radius factor; heavier paper forms a wider, gentler arc */
+  curlRadius: number;
+  /** Reverse-page text ghosting opacity [0..0.22] */
+  showThroughOpacity: number;
+  /** Approximate physical sheet thickness in millimeters */
+  sheetThicknessMm: number;
+  /** Scroll turn speed multiplier (heavier paper feels weightier) */
+  turnResistance: number;
+}
+
+export interface Vec3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface ScrollTurnResult {
+  /** Residual fractional progress in (-1, 1) */
+  progress: number;
+  /** Whole pages turned (-1, 0, +1, or more on fast scroll) */
+  pageDelta: number;
+}
+
+const MIN_GSM = 50;
+const MAX_GSM = 200;
+
+export function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+/**
+ * Derives tactile physical paper properties from paper weight in GSM (50..200).
+ * - 50-65g: Bible/onion-skin paper (flexible, noticeable show-through, thin stack)
+ * - 80-100g: Standard trade novel paper
+ * - 120-150g: Archival / fine press paper
+ * - 170-200g: Heavy cardstock (stiff arc, negligible show-through, thick stack)
+ */
+export function computeWeightProperties(gsm: number): PaperWeightProperties {
+  const clamped = clamp(gsm, MIN_GSM, MAX_GSM);
+  const t = (clamped - MIN_GSM) / (MAX_GSM - MIN_GSM); // 0..1
+
+  const stiffness = 0.18 + t * 0.77; // 0.18..0.95
+  const curlRadius = 0.25 + t * 0.65; // 0.25..0.90
+  // Exponential falloff for ink show-through
+  const showThroughOpacity = Number((0.18 * Math.pow(1 - t, 1.85)).toFixed(4));
+  const sheetThicknessMm = Number((0.055 + t * 0.195).toFixed(4)); // 0.055mm..0.25mm
+  const turnResistance = 0.85 + t * 0.45; // 0.85..1.30
+
+  return {
+    stiffness,
+    curlRadius,
+    showThroughOpacity,
+    sheetThicknessMm,
+    turnResistance,
+  };
+}
+
+/**
+ * Computes 3D coordinates for a vertex on a turning page mesh.
+ * - u in [0, 1]: horizontal coordinate from spine (0) to outer fore-edge (1)
+ * - v in [0, 1]: vertical coordinate from bottom (0) to top (1)
+ * - progress in [0, 1]: 0 = flat on right side, 0.5 = mid-turn arc, 1 = flat on left side
+ * - gsm: paper weight (50..200)
+ */
+export function computePageCurlVertex(
+  u: number,
+  v: number,
+  progress: number,
+  gsm: number,
+  pageWidth: number,
+  pageHeight: number
+): Vec3 {
+  const p = clamp(progress, 0, 1);
+  const uClamped = clamp(u, 0, 1);
+  const vClamped = clamp(v, 0, 1);
+  const props = computeWeightProperties(gsm);
+
+  // Base hinge angle from 0 (right) to PI (left)
+  const baseAngle = p * Math.PI;
+
+  // Mid-turn bell curve (0 at ends, 1 at p = 0.5)
+  const arch = Math.sin(baseAngle);
+
+  // Light paper trails more at the outer edge and bends slightly vertically
+  const flex = 1 - props.stiffness * 0.65;
+  const lagAngle = -arch * flex * 0.55 * Math.pow(uClamped, 1.65);
+
+  // Corner peel twist: lower/upper corners lift slightly ahead of the middle
+  const cornerLift = (1 - vClamped) * arch * flex * 0.14 * uClamped;
+
+  const effectiveAngle = clamp(baseAngle + lagAngle + cornerLift, 0, Math.PI);
+
+  // Spine remains strictly anchored at x = 0, z = 0 when u = 0
+  const r = uClamped * pageWidth;
+  const x = Math.cos(effectiveAngle) * r;
+
+  // Parabolic lift adds realistic paper thickness/loft during the turn
+  const loft = Math.sin(effectiveAngle) * r + arch * (1 - props.stiffness * 0.35) * 0.08 * pageWidth * Math.sin(uClamped * Math.PI);
+  const z = uClamped === 0 ? 0 : Math.max(0, loft);
+
+  // Subtle vertical droop on very flexible paper mid-turn
+  const yCenter = (vClamped - 0.5) * pageHeight;
+  const droop = -arch * flex * 0.025 * pageHeight * uClamped * uClamped;
+  const y = yCenter + droop;
+
+  return { x, y, z };
+}
+
+/**
+ * Accumulates scroll wheel delta into page turn progress.
+ * Positive wheelDelta scrolls forward (next page); negative scrolls backward.
+ */
+export function computeScrollTurnStep(
+  currentProgress: number,
+  wheelDelta: number,
+  gsm: number,
+  sensitivity = 0.0024
+): ScrollTurnResult {
+  const props = computeWeightProperties(gsm);
+  const delta = (wheelDelta * sensitivity) / props.turnResistance;
+  let next = currentProgress + delta;
+  let pageDelta = 0;
+
+  while (next >= 1) {
+    next -= 1;
+    pageDelta += 1;
+  }
+  while (next <= -1) {
+    next += 1;
+    pageDelta -= 1;
+  }
+
+  return { progress: next, pageDelta };
+}
+
+function pointToSegmentDistance(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number
+): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) return Math.hypot(px - ax, py - ay);
+  const t = clamp(((px - ax) * dx + (py - ay) * dy) / lenSq, 0, 1);
+  const projX = ax + t * dx;
+  const projY = ay + t * dy;
+  return Math.hypot(px - projX, py - projY);
+}
+
+/**
+ * Tests whether an eraser point at normalized [0..1] coordinates intersects a stroke.
+ */
+export function hitTestStroke(
+  stroke: AnnotationStroke,
+  point: Pick<StrokePoint, 'x' | 'y'>,
+  radius: number
+): boolean {
+  const pts = stroke.points;
+  if (pts.length === 0) return false;
+  if (pts.length === 1) {
+    return Math.hypot(point.x - pts[0].x, point.y - pts[0].y) <= radius;
+  }
+  for (let i = 0; i < pts.length - 1; i++) {
+    const d = pointToSegmentDistance(
+      point.x,
+      point.y,
+      pts[i].x,
+      pts[i].y,
+      pts[i + 1].x,
+      pts[i + 1].y
+    );
+    if (d <= radius) return true;
+  }
+  return false;
+}
