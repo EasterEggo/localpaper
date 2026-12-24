@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-24
+### Added
+- **PDF Zoom & Margin Trim** (`pdfScale` in `ReaderSettings`, `85%–160%` slider in `SettingsDrawer`): trims outer PDF margin/header whitespace and enlarges PDF body text crisply while keeping OCR marker highlighting aligned
+
+### Fixed
+- **EPUB TOC Book-Title Repetition**: Parsed both EPUB3 `nav` and EPUB2 `toc.ncx` and selected whichever is richer (so a 1-entry `nav` no longer shadows a full `toc.ncx`), added basename fallback matching, and prevented `<title>` / `<h1>` matching the book title from overwriting every chapter name
+
 ## [1.3.1] - 2026-12-24
 ### Fixed
 - **Zero-flash page turns**: Raised turning-page mesh Z-floor (`deformTurningPage`) strictly above the arched static left/right page meshes so the old or incoming page never pokes through at the start (`p ≈ 0`) or end (`p ≈ 1`) of a page flip

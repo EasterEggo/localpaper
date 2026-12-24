@@ -119,6 +119,7 @@ export const ReaderSettingsSchema = z.object({
   paperWeight: z.number().min(50).max(200),
   fontSize: z.number().min(12).max(28),
   fontFamily: FontFamilySchema,
+  pdfScale: z.number().min(0.85).max(1.6).default(1.0),
 });
 
 export type ReaderSettings = z.infer<typeof ReaderSettingsSchema>;
@@ -135,6 +136,7 @@ export const DEFAULT_READER_SETTINGS: ReaderSettings = {
   paperWeight: 90,
   fontSize: 17,
   fontFamily: 'serif',
+  pdfScale: 1.0,
 };
 
 export const AnnotationToolSchema = z.enum(['pencil', 'marker', 'pen']);

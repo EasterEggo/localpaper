@@ -21,9 +21,10 @@ interface CropRect {
 
 /**
  * Scans a rendered white-background PDF canvas to detect the tight content bounding box,
- * trimming excessive empty PDF whitespace margins so text renders 25-45% larger and crisper.
+ * trimming excessive empty PDF whitespace margins so text renders larger and crisper.
+ * When pdfScale > 1.0, trims slightly deeper into outer running-header/footer bands as well.
  */
-function detectContentCrop(canvas: HTMLCanvasElement): CropRect {
+function detectContentCrop(canvas: HTMLCanvasElement, pdfScale = 1.0): CropRect {
   const { width, height } = canvas;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return { x: 0, y: 0, w: width, h: height };
@@ -57,19 +58,37 @@ function detectContentCrop(canvas: HTMLCanvasElement): CropRect {
     return { x: 0, y: 0, w: width, h: height };
   }
 
-  // Keep a small clean breathing margin (~3%)
-  const padX = Math.round(width * 0.03);
-  const padY = Math.round(height * 0.03);
-  const cx = Math.max(0, minX - padX);
-  const cy = Math.max(0, minY - padY);
-  const cw = Math.min(width - cx, maxX - minX + padX * 2);
-  const ch = Math.min(height - cy, maxY - minY + padY * 2);
+  // Keep a small clean breathing margin (~3%), reduced as pdfScale increases
+  const marginFactor = Math.max(0.005, 0.03 - Math.max(0, pdfScale - 1) * 0.05);
+  const padX = Math.round(width * marginFactor);
+  const padY = Math.round(height * marginFactor);
+  let cx = Math.max(0, minX - padX);
+  let cy = Math.max(0, minY - padY);
+  let cw = Math.min(width - cx, maxX - minX + padX * 2);
+  let ch = Math.min(height - cy, maxY - minY + padY * 2);
+
+  // When user zooms in (> 1.0), trim outer bands proportionally to enlarge body text
+  if (pdfScale > 1.02) {
+    const extraTrim = (1 - 1 / pdfScale) * 0.45;
+    const trimX = Math.round(cw * extraTrim);
+    const trimY = Math.round(ch * extraTrim);
+    cx += trimX;
+    cy += trimY;
+    cw = Math.max(width * 0.25, cw - trimX * 2);
+    ch = Math.max(height * 0.25, ch - trimY * 2);
+  }
+
   return { x: cx, y: cy, w: cw, h: ch };
 }
 
 export class PdfPageProvider {
   private doc: pdfjsLib.PDFDocumentProxy | null = null;
-  private cache = new Map<number, CachedPdfPage>();
+  private cache = new Map<string, CachedPdfPage>();
+  private latestScale = 1.0;
+
+  private cacheKey(pageNum: number, pdfScale: number): string {
+    return `${pageNum}@${pdfScale.toFixed(2)}`;
+  }
 
   async load(url: string): Promise<number> {
     const task = pdfjsLib.getDocument(url);
@@ -123,16 +142,19 @@ export class PdfPageProvider {
   async renderPageWithText(
     pageNum: number,
     targetWidth = 1024,
-    targetHeight = 1440
+    targetHeight = 1440,
+    pdfScale = 1.0
   ): Promise<CachedPdfPage | null> {
     if (!this.doc || pageNum < 1 || pageNum > this.doc.numPages) return null;
-    const cached = this.cache.get(pageNum);
+    this.latestScale = pdfScale;
+    const key = this.cacheKey(pageNum, pdfScale);
+    const cached = this.cache.get(key);
     if (cached) return cached;
 
     const page = await this.doc.getPage(pageNum);
     const baseVp = page.getViewport({ scale: 1 });
     // Render high-DPI scratch canvas first
-    const scratchScale = Math.max(1.6, Math.min(2.6, (targetWidth * 1.25) / baseVp.width));
+    const scratchScale = Math.max(1.6, Math.min(2.8, (targetWidth * 1.25 * Math.max(1, pdfScale)) / baseVp.width));
     const vp = page.getViewport({ scale: scratchScale });
 
     const scratch = document.createElement('canvas');
@@ -146,7 +168,7 @@ export class PdfPageProvider {
     await page.render({ canvas: scratch, canvasContext: sCtx, viewport: vp }).promise;
 
     // Auto-crop excessive empty PDF margins so PDF text fills the 3D page
-    const crop = detectContentCrop(scratch);
+    const crop = detectContentCrop(scratch, pdfScale);
 
     const outCanvas = document.createElement('canvas');
     outCanvas.width = targetWidth;
@@ -157,8 +179,10 @@ export class PdfPageProvider {
     outCtx.fillStyle = '#ffffff';
     outCtx.fillRect(0, 0, targetWidth, targetHeight);
 
-    const padX = Math.round(targetWidth * 0.045);
-    const padY = Math.round(targetHeight * 0.035);
+    const padFactorX = pdfScale < 1 ? 0.045 / pdfScale : Math.max(0.015, 0.045 / pdfScale);
+    const padFactorY = pdfScale < 1 ? 0.035 / pdfScale : Math.max(0.012, 0.035 / pdfScale);
+    const padX = Math.round(targetWidth * padFactorX);
+    const padY = Math.round(targetHeight * padFactorY);
     const availW = targetWidth - padX * 2;
     const availH = targetHeight - padY * 2;
     const fitScale = Math.min(availW / crop.w, availH / crop.h);
@@ -232,21 +256,22 @@ export class PdfPageProvider {
       const oldest = this.cache.keys().next().value;
       if (oldest !== undefined) this.cache.delete(oldest);
     }
-    this.cache.set(pageNum, entry);
+    this.cache.set(key, entry);
     return entry;
   }
 
   async renderPage(
     pageNum: number,
     targetWidth = 1024,
-    targetHeight = 1440
+    targetHeight = 1440,
+    pdfScale = 1.0
   ): Promise<HTMLCanvasElement | null> {
-    const res = await this.renderPageWithText(pageNum, targetWidth, targetHeight);
+    const res = await this.renderPageWithText(pageNum, targetWidth, targetHeight, pdfScale);
     return res ? res.canvas : null;
   }
 
   getCachedTextLines(pageNum: number): TextLineBox[] {
-    return this.cache.get(pageNum)?.textLines ?? [];
+    return this.cache.get(this.cacheKey(pageNum, this.latestScale))?.textLines ?? [];
   }
 
   destroy(): void {

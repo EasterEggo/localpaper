@@ -244,6 +244,60 @@ describe('Multi-format Book Parsers', () => {
     expect(parsed.chapters[0].tocLevel).toBeLessThan(parsed.chapters[1].tocLevel!);
   });
 
+  it('prefers full toc.ncx over a 1-entry EPUB3 nav and never repeats the book title as every chapter name', async () => {
+    const zip = new JSZip();
+    zip.file(
+      'META-INF/container.xml',
+      `<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`
+    );
+    zip.file(
+      'OEBPS/content.opf',
+      `<?xml version="1.0" encoding="utf-8"?>
+       <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+         <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>O Conde De Monte Cristo</dc:title></metadata>
+         <manifest>
+           <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+           <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+           <item id="c1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/>
+           <item id="c2" href="text/ch2.xhtml" media-type="application/xhtml+xml"/>
+         </manifest>
+         <spine toc="ncx">
+           <itemref idref="c1"/>
+           <itemref idref="c2"/>
+         </spine>
+       </package>`
+    );
+    zip.file(
+      'OEBPS/nav.xhtml',
+      `<html><body><nav epub:type="toc"><ol><li><a href="text/ch1.xhtml">O Conde De Monte Cristo</a></li></ol></nav></body></html>`
+    );
+    zip.file(
+      'OEBPS/toc.ncx',
+      `<?xml version="1.0" encoding="utf-8"?>
+       <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/">
+         <navMap>
+           <navPoint id="n1"><navLabel><text>I. Marselha — A Chegada</text></navLabel><content src="text/ch1.xhtml"/></navPoint>
+           <navPoint id="n2"><navLabel><text>II. Pai e Filho</text></navLabel><content src="text/ch2.xhtml"/></navPoint>
+         </navMap>
+       </ncx>`
+    );
+    zip.file(
+      'OEBPS/text/ch1.xhtml',
+      `<html><head><title>O Conde De Monte Cristo</title></head><body><p>Em 24 de fevereiro de 1815...</p></body></html>`
+    );
+    zip.file(
+      'OEBPS/text/ch2.xhtml',
+      `<html><head><title>O Conde De Monte Cristo</title></head><body><p>Edmond Dantès subiu as escadas...</p></body></html>`
+    );
+
+    const buf = Buffer.from(await zip.generateAsync({ type: 'nodebuffer' }));
+    const parsed = await parseBookBuffer(buf, 'monte-cristo.epub');
+    expect(parsed.chapters.map((c) => c.title)).toEqual([
+      'I. Marselha — A Chegada',
+      'II. Pai e Filho',
+    ]);
+  });
+
   it('parses FictionBook (.fb2) extracting metadata and sections', async () => {
     const fb2 = Buffer.from(
       `<?xml version="1.0" encoding="utf-8"?>

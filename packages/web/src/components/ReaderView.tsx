@@ -355,7 +355,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     async (pageNum: number): Promise<HTMLCanvasElement | HTMLImageElement | null> => {
       if (pageNum < 1 || pageNum > totalPagesRef.current) return null;
       if (book.format === 'pdf' && pdfRef.current) {
-        return pdfRef.current.renderPage(pageNum, CANVAS_W, CANVAS_H);
+        return pdfRef.current.renderPage(
+          pageNum,
+          CANVAS_W,
+          CANVAS_H,
+          settingsRef.current.pdfScale ?? 1.0
+        );
       }
       if (book.format === 'cbz') {
         const cached = cbzImagesRef.current.get(pageNum);

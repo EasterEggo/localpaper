@@ -305,6 +305,7 @@ async function parseEpub(buffer: Buffer, filename: string): Promise<ParsedBookRe
 
   const tocEntries: TocEntry[] = [];
   const tocByFile = new Map<string, TocEntry[]>();
+  const tocByBasename = new Map<string, TocEntry[]>();
   const tocByAnchor = new Map<string, TocEntry>();
   const seenTocKeys = new Set<string>();
 
@@ -343,6 +344,11 @@ async function parseEpub(buffer: Buffer, filename: string): Promise<ParsedBookRe
     list.push(entry);
     tocByFile.set(fullFile, list);
 
+    const baseName = path.posix.basename(fullFile);
+    const baseList = tocByBasename.get(baseName) ?? [];
+    baseList.push(entry);
+    tocByBasename.set(baseName, baseList);
+
     if (anchor) {
       const anchorKey = `${fullFile}#${anchor}`;
       if (!tocByAnchor.has(anchorKey)) {
@@ -351,7 +357,8 @@ async function parseEpub(buffer: Buffer, filename: string): Promise<ParsedBookRe
     }
   };
 
-  // 1) EPUB3 nav
+  // 1) Parse EPUB3 nav (if present) into temporary list
+  const navEntries: Array<{ baseDir: string; href: string; label: string; depth: number }> = [];
   let navHref: string | null = null;
   for (const item of manifest.values()) {
     if (item.properties.split(/\s+/).includes('nav')) {
@@ -380,8 +387,13 @@ async function parseEpub(buffer: Buffer, filename: string): Promise<ParsedBookRe
                 .find('a[href]')
                 .filter((__, a) => $nav(a).closest('li').is(li))
                 .first();
-              if ($link.length) {
-                registerTocEntry(navDir, $link.attr('href'), $link.text(), depth);
+              if ($link.length && $link.attr('href')) {
+                navEntries.push({
+                  baseDir: navDir,
+                  href: $link.attr('href')!,
+                  label: $link.text(),
+                  depth,
+                });
               }
               $li.children('ol, ul').each((__, subList) => {
                 walkList($nav(subList), depth + 1);
@@ -401,52 +413,59 @@ async function parseEpub(buffer: Buffer, filename: string): Promise<ParsedBookRe
     }
   }
 
-  // 2) EPUB2 toc.ncx fallback (only when EPUB3 nav is absent or yielded zero entries)
-  if (tocEntries.length === 0) {
-    let ncxItem = Array.from(manifest.values()).find(
-      (m) => m.mediaType === 'application/x-dtbncx+xml' || m.href.toLowerCase().endsWith('.ncx')
-    );
-    if (!ncxItem) {
-      const tocId = $opf('spine').attr('toc');
-      if (tocId) ncxItem = manifest.get(tocId);
-    }
-    if (ncxItem) {
-      const ncxFull = resolveHref(ncxItem.href);
-      const ncxEntry = findZipFile(ncxFull);
-      if (ncxEntry) {
-        const ncxXml = await ncxEntry.async('string');
-        const $ncx = cheerio.load(ncxXml, { xmlMode: true });
-        const ncxDir = path.posix.dirname(ncxFull);
-        const navMaps = $ncx('*').filter((_, el) => {
-          if (el.type !== 'tag') return false;
-          return (el.tagName || '').split(':').pop()?.toLowerCase() === 'navmap';
-        });
-        const walkNavPoints = (containerEl: any, depth: number) => {
-          $ncx(containerEl)
-            .children()
-            .each((_, child) => {
-              if (child.type !== 'tag') return;
-              const local = (child.tagName || '').split(':').pop()?.toLowerCase();
-              if (local !== 'navpoint') return;
-              let label = '';
-              let src: string | undefined;
-              $ncx(child)
-                .children()
-                .each((__, sub) => {
-                  if (sub.type !== 'tag') return;
-                  const sLocal = (sub.tagName || '').split(':').pop()?.toLowerCase();
-                  if (sLocal === 'navlabel') label = $ncx(sub).text();
-                  if (sLocal === 'content') src = $ncx(sub).attr('src');
-                });
-              registerTocEntry(ncxDir, src, label, depth);
-              walkNavPoints(child, depth + 1);
-            });
-        };
-        if (navMaps.length) {
-          navMaps.each((_, nm) => walkNavPoints(nm, 0));
-        }
+  // 2) Parse EPUB2 toc.ncx (if present) into temporary list
+  const ncxEntries: Array<{ baseDir: string; href: string; label: string; depth: number }> = [];
+  let ncxItem = Array.from(manifest.values()).find(
+    (m) => m.mediaType === 'application/x-dtbncx+xml' || m.href.toLowerCase().endsWith('.ncx')
+  );
+  if (!ncxItem) {
+    const tocId = $opf('spine').attr('toc');
+    if (tocId) ncxItem = manifest.get(tocId);
+  }
+  if (ncxItem) {
+    const ncxFull = resolveHref(ncxItem.href);
+    const ncxEntry = findZipFile(ncxFull);
+    if (ncxEntry) {
+      const ncxXml = await ncxEntry.async('string');
+      const $ncx = cheerio.load(ncxXml, { xmlMode: true });
+      const ncxDir = path.posix.dirname(ncxFull);
+      const navMaps = $ncx('*').filter((_, el) => {
+        if (el.type !== 'tag') return false;
+        return (el.tagName || '').split(':').pop()?.toLowerCase() === 'navmap';
+      });
+      const walkNavPoints = (containerEl: any, depth: number) => {
+        $ncx(containerEl)
+          .children()
+          .each((_, child) => {
+            if (child.type !== 'tag') return;
+            const local = (child.tagName || '').split(':').pop()?.toLowerCase();
+            if (local !== 'navpoint') return;
+            let label = '';
+            let src: string | undefined;
+            $ncx(child)
+              .children()
+              .each((__, sub) => {
+                if (sub.type !== 'tag') return;
+                const sLocal = (sub.tagName || '').split(':').pop()?.toLowerCase();
+                if (sLocal === 'navlabel') label = $ncx(sub).text();
+                if (sLocal === 'content') src = $ncx(sub).attr('src');
+              });
+            if (src) {
+              ncxEntries.push({ baseDir: ncxDir, href: src, label, depth });
+            }
+            walkNavPoints(child, depth + 1);
+          });
+      };
+      if (navMaps.length) {
+        navMaps.each((_, nm) => walkNavPoints(nm, 0));
       }
     }
+  }
+
+  // Pick whichever TOC source is richer (e.g. a 1-entry nav must not shadow a full toc.ncx)
+  const chosenToc = ncxEntries.length > navEntries.length ? ncxEntries : navEntries;
+  for (const e of chosenToc) {
+    registerTocEntry(e.baseDir, e.href, e.label, e.depth);
   }
 
   // Extract cover image if declared
@@ -496,7 +515,10 @@ async function parseEpub(buffer: Buffer, filename: string): Promise<ParsedBookRe
     if (!entry) continue;
     const xhtml = await entry.async('string');
     const { title: chTitle, blocks } = htmlToBlocks(xhtml);
-    const fileTocEntries = tocByFile.get(resolvedLower) ?? [];
+    const fileTocEntries =
+      tocByFile.get(resolvedLower) ??
+      tocByBasename.get(path.posix.basename(resolvedLower)) ??
+      [];
     const primaryTocEntry =
       fileTocEntries[0] ??
       Array.from(tocByAnchor.entries()).find(([k]) => k.startsWith(`${resolvedLower}#`))?.[1];
@@ -581,14 +603,25 @@ async function parseEpub(buffer: Buffer, filename: string): Promise<ParsedBookRe
       continue;
     }
 
-    const heading = blocks.find((b) => b.type === 'heading');
-    const shortParagraph = blocks.find(
-      (b) => b.type === 'paragraph' && b.text.length <= 80
+    const heading = blocks.find(
+      (b) => b.type === 'heading' && b.text.trim().toLowerCase() !== title.trim().toLowerCase()
     );
+    const shortParagraph = blocks.find(
+      (b) =>
+        b.type === 'paragraph' &&
+        b.text.length <= 80 &&
+        b.text.trim().toLowerCase() !== title.trim().toLowerCase()
+    );
+    const safeDocTitle =
+      chTitle &&
+      !isMachineTitle(chTitle) &&
+      chTitle.trim().toLowerCase() !== title.trim().toLowerCase()
+        ? chTitle
+        : undefined;
     const resolvedChapterTitle =
       primaryTocEntry?.label ||
       (heading && 'text' in heading ? heading.text : undefined) ||
-      (chTitle && !isMachineTitle(chTitle) ? chTitle : undefined) ||
+      safeDocTitle ||
       (shortParagraph && 'text' in shortParagraph ? shortParagraph.text : undefined) ||
       `Chapter ${chapters.length + 1}`;
 

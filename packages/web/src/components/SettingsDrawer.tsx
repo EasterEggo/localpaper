@@ -246,6 +246,22 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
               onChange={(e) => update('fontSize', Number(e.target.value))}
             />
           </label>
+
+          <label className="lp-slider-row">
+            <div>
+              <span>PDF Zoom &amp; Margin Trim</span>
+              <span className="lp-val">{Math.round((settings.pdfScale ?? 1.0) * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              aria-label="PDF Zoom & Margin Trim"
+              min={0.85}
+              max={1.6}
+              step={0.05}
+              value={settings.pdfScale ?? 1.0}
+              onChange={(e) => update('pdfScale', Number(e.target.value))}
+            />
+          </label>
         </section>
       </div>
     </aside>
