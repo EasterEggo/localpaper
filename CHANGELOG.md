@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-24
+### Added
+- Deterministic reflowable text paginator (`paginator.ts`) with pluggable text measurement
+- Procedural paper canvas renderer (`paperRenderer.ts`) with color presets, custom hex, grain, aging/foxing, wear/creases, spine gutter shading, and GSM-driven reverse-page show-through
+- PDF.js offscreen page renderer (`pdfRenderer.ts`)
+- Immutable Undo/Redo & stroke-level eraser history controller (`annotationStore.ts`)
+- Unit tests for pagination, paper color resolution, seeded aging, and annotation history
+
 ## [0.2.0] - 2026-12-24
 ### Added
 - Self-hosted Express + `node:sqlite` backend (`packages/server`)
