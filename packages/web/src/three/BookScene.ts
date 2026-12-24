@@ -1,0 +1,527 @@
+import * as THREE from 'three';
+import {
+  LIGHT_PRESETS,
+  computePageCurlVertex,
+  computeScrollTurnStep,
+  computeWeightProperties,
+  type ReaderSettings,
+} from '@localpaper/shared';
+
+export interface PagePointerHit {
+  side: 'left' | 'right';
+  /** Normalized 0..1 from left edge of page */
+  x: number;
+  /** Normalized 0..1 from top edge of page */
+  y: number;
+}
+
+export interface BookSceneCallbacks {
+  onTurnPage: (delta: number) => void;
+  onPointerDown?: (hit: PagePointerHit) => void;
+  onPointerMove?: (hit: PagePointerHit) => void;
+  onPointerUp?: () => void;
+}
+
+const PAGE_W = 2.05;
+const PAGE_H = 2.88;
+const SEG_X = 28;
+const SEG_Y = 18;
+
+export class BookScene {
+  private container: HTMLElement;
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private bookGroup: THREE.Group;
+
+  private ambientLight: THREE.AmbientLight;
+  private keyLight: THREE.DirectionalLight;
+  private warmLight: THREE.PointLight;
+  private deskMesh: THREE.Mesh;
+
+  private leftStack: THREE.Mesh;
+  private rightStack: THREE.Mesh;
+  private leftCover: THREE.Mesh;
+  private rightCover: THREE.Mesh;
+  private spineMesh: THREE.Mesh;
+
+  private leftPageMesh: THREE.Mesh;
+  private rightPageMesh: THREE.Mesh;
+  private turnFrontMesh: THREE.Mesh;
+  private turnBackMesh: THREE.Mesh;
+
+  private leftTexture: THREE.CanvasTexture;
+  private rightTexture: THREE.CanvasTexture;
+  private turnFrontTexture: THREE.CanvasTexture;
+  private turnBackTexture: THREE.CanvasTexture;
+
+  private raycaster = new THREE.Raycaster();
+  private pointer = new THREE.Vector2();
+
+  private settings: ReaderSettings;
+  private callbacks: BookSceneCallbacks;
+  private isAnnotationMode = false;
+  private isPointerDrawing = false;
+
+  // Turn animation state
+  private turnProgress = 0; // -1..1 (positive = turning forward right->left, negative = backward left->right)
+  private targetTurnProgress = 0;
+  private isAnimatingFlip = false;
+  private lastWheelTime = 0;
+  private animFrameId = 0;
+  private clock = new THREE.Clock();
+
+  private totalPages = 20;
+  private currentLeftPage = 1;
+  private coverColor = '#4a2c2a';
+
+  constructor(
+    container: HTMLElement,
+    initialSettings: ReaderSettings,
+    canvases: {
+      left: HTMLCanvasElement;
+      right: HTMLCanvasElement;
+      turnFront: HTMLCanvasElement;
+      turnBack: HTMLCanvasElement;
+    },
+    callbacks: BookSceneCallbacks
+  ) {
+    this.container = container;
+    this.settings = initialSettings;
+    this.callbacks = callbacks;
+
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(
+      34,
+      container.clientWidth / Math.max(1, container.clientHeight),
+      0.1,
+      50
+    );
+    this.camera.position.set(0, -1.05, 5.45);
+    this.camera.lookAt(0, 0, 0);
+
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setSize(container.clientWidth, container.clientHeight);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.05;
+    container.appendChild(this.renderer.domElement);
+
+    // Desk surface
+    const deskGeo = new THREE.PlaneGeometry(18, 12);
+    const deskMat = new THREE.MeshStandardMaterial({
+      color: '#221a14',
+      roughness: 0.88,
+      metalness: 0.04,
+    });
+    this.deskMesh = new THREE.Mesh(deskGeo, deskMat);
+    this.deskMesh.position.z = -0.26;
+    this.deskMesh.receiveShadow = true;
+    this.scene.add(this.deskMesh);
+
+    // Lighting rig
+    this.ambientLight = new THREE.AmbientLight('#3a2d20', 0.6);
+    this.scene.add(this.ambientLight);
+
+    this.keyLight = new THREE.DirectionalLight('#ffd9a8', 1.45);
+    this.keyLight.position.set(1.8, 2.6, 5.5);
+    this.keyLight.castShadow = true;
+    this.keyLight.shadow.mapSize.set(1024, 1024);
+    this.keyLight.shadow.bias = -0.0005;
+    this.scene.add(this.keyLight);
+
+    this.warmLight = new THREE.PointLight('#ffaa55', 0.6, 12);
+    this.warmLight.position.set(-2.2, 1.5, 3.2);
+    this.scene.add(this.warmLight);
+
+    // Book group
+    this.bookGroup = new THREE.Group();
+    this.scene.add(this.bookGroup);
+
+    const coverMat = new THREE.MeshStandardMaterial({
+      color: this.coverColor,
+      roughness: 0.72,
+      metalness: 0.08,
+    });
+    const coverW = PAGE_W + 0.14;
+    const coverH = PAGE_H + 0.16;
+    const coverGeo = new THREE.BoxGeometry(coverW, coverH, 0.05);
+
+    this.leftCover = new THREE.Mesh(coverGeo, coverMat);
+    this.leftCover.position.set(-coverW / 2 - 0.02, 0, -0.18);
+    this.leftCover.castShadow = true;
+    this.leftCover.receiveShadow = true;
+    this.bookGroup.add(this.leftCover);
+
+    this.rightCover = new THREE.Mesh(coverGeo, coverMat);
+    this.rightCover.position.set(coverW / 2 + 0.02, 0, -0.18);
+    this.rightCover.castShadow = true;
+    this.rightCover.receiveShadow = true;
+    this.bookGroup.add(this.rightCover);
+
+    const spineGeo = new THREE.CylinderGeometry(0.14, 0.14, coverH, 16, 1, false, Math.PI * 0.5, Math.PI);
+    this.spineMesh = new THREE.Mesh(spineGeo, coverMat);
+    this.spineMesh.position.set(0, 0, -0.17);
+    this.spineMesh.castShadow = true;
+    this.bookGroup.add(this.spineMesh);
+
+    const stackMat = new THREE.MeshStandardMaterial({
+      color: '#e3d9c3',
+      roughness: 0.92,
+      metalness: 0.0,
+    });
+    const stackGeo = new THREE.BoxGeometry(PAGE_W - 0.01, PAGE_H - 0.02, 0.15);
+    this.leftStack = new THREE.Mesh(stackGeo, stackMat);
+    this.leftStack.position.set(-PAGE_W / 2, 0, -0.09);
+    this.leftStack.castShadow = true;
+    this.leftStack.receiveShadow = true;
+    this.bookGroup.add(this.leftStack);
+
+    this.rightStack = new THREE.Mesh(stackGeo, stackMat);
+    this.rightStack.position.set(PAGE_W / 2, 0, -0.09);
+    this.rightStack.castShadow = true;
+    this.rightStack.receiveShadow = true;
+    this.bookGroup.add(this.rightStack);
+
+    // Canvas textures
+    this.leftTexture = this.makeTexture(canvases.left);
+    this.rightTexture = this.makeTexture(canvases.right);
+    this.turnFrontTexture = this.makeTexture(canvases.turnFront);
+    this.turnBackTexture = this.makeTexture(canvases.turnBack);
+
+    // Slightly arched static left & right pages
+    const leftGeo = this.createStaticPageGeometry('left');
+    const rightGeo = this.createStaticPageGeometry('right');
+
+    const leftMat = new THREE.MeshStandardMaterial({
+      map: this.leftTexture,
+      roughness: 0.88,
+      metalness: 0.01,
+    });
+    const rightMat = new THREE.MeshStandardMaterial({
+      map: this.rightTexture,
+      roughness: 0.88,
+      metalness: 0.01,
+    });
+
+    this.leftPageMesh = new THREE.Mesh(leftGeo, leftMat);
+    this.leftPageMesh.receiveShadow = true;
+    this.bookGroup.add(this.leftPageMesh);
+
+    this.rightPageMesh = new THREE.Mesh(rightGeo, rightMat);
+    this.rightPageMesh.receiveShadow = true;
+    this.bookGroup.add(this.rightPageMesh);
+
+    // Turning page meshes (front face & back face)
+    const turnGeoFront = new THREE.PlaneGeometry(PAGE_W, PAGE_H, SEG_X, SEG_Y);
+    const turnGeoBack = new THREE.PlaneGeometry(PAGE_W, PAGE_H, SEG_X, SEG_Y);
+
+    const turnFrontMat = new THREE.MeshStandardMaterial({
+      map: this.turnFrontTexture,
+      roughness: 0.85,
+      metalness: 0.01,
+      side: THREE.FrontSide,
+    });
+    const turnBackMat = new THREE.MeshStandardMaterial({
+      map: this.turnBackTexture,
+      roughness: 0.85,
+      metalness: 0.01,
+      side: THREE.BackSide,
+    });
+
+    // Flip UVs horizontally on the back mesh so back page reads left-to-right when turned
+    const backUvs = turnGeoBack.attributes.uv;
+    for (let i = 0; i < backUvs.count; i++) {
+      backUvs.setX(i, 1 - backUvs.getX(i));
+    }
+
+    this.turnFrontMesh = new THREE.Mesh(turnGeoFront, turnFrontMat);
+    this.turnFrontMesh.castShadow = true;
+    this.turnFrontMesh.receiveShadow = true;
+    this.turnFrontMesh.visible = false;
+    this.bookGroup.add(this.turnFrontMesh);
+
+    this.turnBackMesh = new THREE.Mesh(turnGeoBack, turnBackMat);
+    this.turnBackMesh.castShadow = true;
+    this.turnBackMesh.receiveShadow = true;
+    this.turnBackMesh.visible = false;
+    this.bookGroup.add(this.turnBackMesh);
+
+    this.applySettings(initialSettings);
+    this.updateStackThickness();
+    this.bindEvents();
+    this.animate();
+  }
+
+  private makeTexture(canvas: HTMLCanvasElement): THREE.CanvasTexture {
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 8;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  private createStaticPageGeometry(side: 'left' | 'right'): THREE.PlaneGeometry {
+    const geo = new THREE.PlaneGeometry(PAGE_W, PAGE_H, 20, 8);
+    const pos = geo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const localX = pos.getX(i); // -PAGE_W/2 .. +PAGE_W/2
+      const u = side === 'right' ? (localX + PAGE_W / 2) / PAGE_W : (PAGE_W / 2 - localX) / PAGE_W;
+      const worldX = side === 'right' ? u * PAGE_W : -u * PAGE_W;
+      // Gentle natural arch rising away from the spine gutter
+      const z = Math.sin(u * Math.PI) * 0.055 + u * 0.01;
+      pos.setXYZ(i, worldX, pos.getY(i), z);
+    }
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  private deformTurningPage(progress: number): void {
+    const p = Math.min(1, Math.max(0, progress));
+    const frontPos = this.turnFrontMesh.geometry.attributes.position;
+    const backPos = this.turnBackMesh.geometry.attributes.position;
+
+    for (let iy = 0; iy <= SEG_Y; iy++) {
+      const v = 1 - iy / SEG_Y;
+      for (let ix = 0; ix <= SEG_X; ix++) {
+        const u = ix / SEG_X;
+        const idx = iy * (SEG_X + 1) + ix;
+        const pt = computePageCurlVertex(
+          u,
+          v,
+          p,
+          this.settings.paperWeight,
+          PAGE_W,
+          PAGE_H
+        );
+        // Slight +Z offset to prevent z-fighting with static pages
+        const z = pt.z + 0.014;
+        frontPos.setXYZ(idx, pt.x, pt.y, z);
+        backPos.setXYZ(idx, pt.x, pt.y, z - 0.002);
+      }
+    }
+
+    frontPos.needsUpdate = true;
+    backPos.needsUpdate = true;
+    this.turnFrontMesh.geometry.computeVertexNormals();
+    this.turnBackMesh.geometry.computeVertexNormals();
+  }
+
+  public setBookMeta(coverColor: string, totalPages: number, currentLeftPage: number): void {
+    this.coverColor = coverColor;
+    this.totalPages = Math.max(1, totalPages);
+    this.currentLeftPage = Math.max(1, currentLeftPage);
+    (this.leftCover.material as THREE.MeshStandardMaterial).color.set(coverColor);
+    this.updateStackThickness();
+  }
+
+  private updateStackThickness(): void {
+    const props = computeWeightProperties(this.settings.paperWeight);
+    const totalThickness = Math.min(
+      0.34,
+      Math.max(0.06, this.totalPages * props.sheetThicknessMm * 0.0035)
+    );
+    const ratio = Math.min(0.96, Math.max(0.04, this.currentLeftPage / Math.max(1, this.totalPages)));
+    const leftH = Math.max(0.02, totalThickness * ratio);
+    const rightH = Math.max(0.02, totalThickness * (1 - ratio));
+
+    this.leftStack.scale.z = leftH / 0.15;
+    this.leftStack.position.z = -leftH / 2 - 0.005;
+
+    this.rightStack.scale.z = rightH / 0.15;
+    this.rightStack.position.z = -rightH / 2 - 0.005;
+  }
+
+  public applySettings(settings: ReaderSettings): void {
+    this.settings = settings;
+    const preset = LIGHT_PRESETS[settings.lightPreset];
+
+    this.scene.background = new THREE.Color(preset.bgColor);
+    this.ambientLight.color.set(preset.ambientColor);
+    this.ambientLight.intensity = preset.ambientIntensity * settings.lightIntensity;
+
+    // Blend key light warmth from cool white (#eef4ff) to deep amber (#ff9d47)
+    const cool = new THREE.Color('#eef4ff');
+    const warm = new THREE.Color('#ff9d47');
+    const keyCol = cool.clone().lerp(warm, settings.lightWarmth);
+    this.keyLight.color.copy(keyCol);
+    this.keyLight.intensity = preset.keyIntensity * settings.lightIntensity;
+
+    // Position light angle horizontally (-1 left .. +1 right)
+    const angleRad = settings.lightAngle * 1.1;
+    this.keyLight.position.set(Math.sin(angleRad) * 4.5, 2.3, Math.cos(angleRad) * 4.8 + 1.2);
+
+    this.warmLight.color.set(preset.keyColor);
+    this.warmLight.intensity = preset.flicker > 0 ? 0.9 * settings.lightIntensity : 0.35 * settings.lightIntensity;
+
+    this.updateStackThickness();
+  }
+
+  public setAnnotationMode(active: boolean): void {
+    this.isAnnotationMode = active;
+    this.renderer.domElement.style.cursor = active ? 'crosshair' : 'grab';
+  }
+
+  public markTexturesDirty(): void {
+    this.leftTexture.needsUpdate = true;
+    this.rightTexture.needsUpdate = true;
+    this.turnFrontTexture.needsUpdate = true;
+    this.turnBackTexture.needsUpdate = true;
+  }
+
+  public triggerAnimatedTurn(direction: 1 | -1): void {
+    if (this.isAnimatingFlip) return;
+    this.isAnimatingFlip = true;
+    this.turnProgress = direction === 1 ? 0.02 : -0.02;
+    this.targetTurnProgress = direction;
+  }
+
+  private getPointerHit(ev: PointerEvent): PagePointerHit | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    const hits = this.raycaster.intersectObjects([this.leftPageMesh, this.rightPageMesh]);
+    if (hits.length === 0 || !hits[0].uv) return null;
+
+    const hit = hits[0];
+    const side: 'left' | 'right' = hit.object === this.leftPageMesh ? 'left' : 'right';
+    return {
+      side,
+      x: Math.min(1, Math.max(0, hit.uv.x)),
+      y: Math.min(1, Math.max(0, 1 - hit.uv.y)),
+    };
+  }
+
+  private handleWheel = (ev: WheelEvent) => {
+    ev.preventDefault();
+    this.lastWheelTime = performance.now();
+    this.isAnimatingFlip = false;
+
+    const step = computeScrollTurnStep(
+      this.targetTurnProgress,
+      ev.deltaY,
+      this.settings.paperWeight
+    );
+
+    if (step.pageDelta !== 0) {
+      this.callbacks.onTurnPage(step.pageDelta);
+      this.turnProgress = step.progress;
+      this.targetTurnProgress = step.progress;
+    } else {
+      this.targetTurnProgress = step.progress;
+    }
+  };
+
+  private handlePointerDown = (ev: PointerEvent) => {
+    if (!this.isAnnotationMode) return;
+    const hit = this.getPointerHit(ev);
+    if (!hit) return;
+    this.isPointerDrawing = true;
+    this.callbacks.onPointerDown?.(hit);
+  };
+
+  private handlePointerMove = (ev: PointerEvent) => {
+    if (!this.isAnnotationMode || !this.isPointerDrawing) return;
+    const hit = this.getPointerHit(ev);
+    if (!hit) return;
+    this.callbacks.onPointerMove?.(hit);
+  };
+
+  private handlePointerUp = () => {
+    if (!this.isPointerDrawing) return;
+    this.isPointerDrawing = false;
+    this.callbacks.onPointerUp?.();
+  };
+
+  private handleResize = () => {
+    const w = this.container.clientWidth;
+    const h = Math.max(1, this.container.clientHeight);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  };
+
+  private bindEvents(): void {
+    const dom = this.renderer.domElement;
+    dom.addEventListener('wheel', this.handleWheel, { passive: false });
+    dom.addEventListener('pointerdown', this.handlePointerDown);
+    window.addEventListener('pointermove', this.handlePointerMove);
+    window.addEventListener('pointerup', this.handlePointerUp);
+    window.addEventListener('resize', this.handleResize);
+  }
+
+  private animate = () => {
+    this.animFrameId = requestAnimationFrame(this.animate);
+    const elapsed = this.clock.getElapsedTime();
+
+    // Candlelight / fireplace flicker
+    const preset = LIGHT_PRESETS[this.settings.lightPreset];
+    if (preset.flicker > 0) {
+      const wave =
+        Math.sin(elapsed * 7.3) * 0.5 +
+        Math.sin(elapsed * 13.7) * 0.3 +
+        Math.sin(elapsed * 23.1) * 0.2;
+      const factor = 1 + wave * preset.flicker;
+      this.keyLight.intensity = preset.keyIntensity * this.settings.lightIntensity * factor;
+      this.warmLight.intensity = 0.9 * this.settings.lightIntensity * factor;
+    }
+
+    // Smooth turn interpolation & settle
+    const now = performance.now();
+    if (!this.isAnimatingFlip && Math.abs(this.targetTurnProgress) > 0.001 && now - this.lastWheelTime > 220) {
+      if (Math.abs(this.targetTurnProgress) > 0.42) {
+        this.targetTurnProgress = this.targetTurnProgress > 0 ? 1 : -1;
+        this.isAnimatingFlip = true;
+      } else {
+        this.targetTurnProgress = 0;
+      }
+    }
+
+    const stiffness = computeWeightProperties(this.settings.paperWeight).stiffness;
+    const lerpSpeed = this.isAnimatingFlip ? 0.14 - stiffness * 0.04 : 0.22;
+    this.turnProgress += (this.targetTurnProgress - this.turnProgress) * lerpSpeed;
+
+    if (this.isAnimatingFlip && Math.abs(this.targetTurnProgress - this.turnProgress) < 0.015) {
+      const dir = this.targetTurnProgress > 0 ? 1 : -1;
+      this.isAnimatingFlip = false;
+      this.turnProgress = 0;
+      this.targetTurnProgress = 0;
+      this.callbacks.onTurnPage(dir);
+    }
+
+    const absP = Math.abs(this.turnProgress);
+    if (absP > 0.004) {
+      this.turnFrontMesh.visible = true;
+      this.turnBackMesh.visible = true;
+      // Forward turn: 0 -> 1; Backward turn: 1 -> 0
+      const curlP = this.turnProgress >= 0 ? absP : 1 - absP;
+      this.deformTurningPage(curlP);
+    } else {
+      this.turnFrontMesh.visible = false;
+      this.turnBackMesh.visible = false;
+    }
+
+    this.renderer.render(this.scene, this.camera);
+  };
+
+  public destroy(): void {
+    cancelAnimationFrame(this.animFrameId);
+    const dom = this.renderer.domElement;
+    dom.removeEventListener('wheel', this.handleWheel);
+    dom.removeEventListener('pointerdown', this.handlePointerDown);
+    window.removeEventListener('pointermove', this.handlePointerMove);
+    window.removeEventListener('pointerup', this.handlePointerUp);
+    window.removeEventListener('resize', this.handleResize);
+
+    this.leftTexture.dispose();
+    this.rightTexture.dispose();
+    this.turnFrontTexture.dispose();
+    this.turnBackTexture.dispose();
+    this.renderer.dispose();
+    dom.remove();
+  }
+}

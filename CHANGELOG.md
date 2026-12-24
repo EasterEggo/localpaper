@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-24
+### Added
+- Three.js 3D Open Book scene (`BookScene.ts`) with hardcover boards, spine, dynamic page stacks, and real-time deforming page-curl mesh
+- Smooth scroll-to-turn interaction driven by paper weight stiffness & inertia
+- Dynamic 3D lighting rig with presets (Daylight, Warm Lamp, Candlelight flicker, Fireplace glow, Moonlight) and brightness, warmth, and light angle controls
+- `SettingsDrawer` UI for paper color, lighting, age, wear, weight (GSM), and typography with component tests
+
 ## [0.3.0] - 2026-12-24
 ### Added
 - Deterministic reflowable text paginator (`paginator.ts`) with pluggable text measurement
