@@ -12,7 +12,7 @@
   "dependencies": {
     "@localpaper/shared": "*",
     "lucide-react": "^0.479.0",
-    "pdfjs-dist": "^5.0.375",
+    "pdfjs-dist": "^6.2.108",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "three": "^0.174.0"
